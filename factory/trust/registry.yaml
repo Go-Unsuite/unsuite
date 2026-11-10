@@ -11,3 +11,13 @@ go:
     vetted_by: mchau
     vetted_at: 2026-11-10
     reason: The tool analyzes and migrates testify suites; samples and tests use it.
+  - name: golang.org/x/mod
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-10
+    reason: Required by golang.org/x/tools.
+  - name: golang.org/x/sync
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-10
+    reason: Required by golang.org/x/tools.
