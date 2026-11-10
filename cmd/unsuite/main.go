@@ -1,4 +1,204 @@
-// Command unsuite is the cli part of the project.
+// Command unsuite parses settings for suite analysis and migration.
 package main
 
-func main() {}
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+type options struct {
+	Command     string   `json:"command"`
+	DryRun      bool     `json:"dry-run"`
+	Write       bool     `json:"write"`
+	JSON        bool     `json:"json"`
+	Verify      bool     `json:"verify"`
+	Count       int      `json:"count"`
+	Trust       []string `json:"trust"`
+	Suite       string   `json:"suite"`
+	Parallelize bool     `json:"parallelize"`
+	Assert      string   `json:"assert"`
+	Style       string   `json:"style"`
+}
+
+const usage = "Usage: unsuite <analyze|migrate> [settings]\n"
+
+func main() { os.Exit(run(os.Args[1:])) }
+
+func run(args []string) int {
+	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprint(os.Stdout, usage)
+		return 0
+	}
+	if len(args) == 0 || (args[0] != "analyze" && args[0] != "migrate") {
+		fmt.Fprint(os.Stderr, usage)
+		return 2
+	}
+	if err := execute(args); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	return 0
+}
+
+func execute(args []string) error {
+	o := options{Command: args[0], Count: 1, Assert: "testify", Style: "fixture", Trust: []string{}}
+	f := flag.NewFlagSet(o.Command, flag.ContinueOnError)
+	f.SetOutput(os.Stderr)
+	f.Usage = func() { fmt.Fprint(os.Stderr, usage); f.PrintDefaults() }
+	f.BoolVar(&o.JSON, "json", false, "print JSON")
+	f.BoolVar(&o.Verify, "verify", false, "verify results")
+	f.Func("count", "whole number 1 or more", func(value string) error {
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1 {
+			return fmt.Errorf("count must be a whole number 1 or more")
+		}
+		o.Count = n
+		return nil
+	})
+	f.Func("trust", "trusted package (repeatable)", func(value string) error { o.Trust = append(o.Trust, value); return nil })
+	f.StringVar(&o.Suite, "suite", "", "suite pattern")
+	f.BoolVar(&o.Parallelize, "parallelize", false, "parallelize suites")
+	f.StringVar(&o.Assert, "assert", o.Assert, "testify or stdlib")
+	if o.Command == "migrate" {
+		f.BoolVar(&o.DryRun, "dry-run", true, "preview migration")
+		f.BoolVar(&o.Write, "write", false, "request migration writes")
+		f.StringVar(&o.Style, "style", o.Style, "fixture or functions")
+	}
+	if err := f.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if f.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", f.Arg(0))
+	}
+	given := map[string]bool{}
+	f.Visit(func(value *flag.Flag) { given[value.Name] = true })
+	if given["write"] && given["dry-run"] {
+		return fmt.Errorf("--dry-run and --write cannot be used together")
+	}
+	if o.Write {
+		o.DryRun = false
+	}
+	config, err := readConfig()
+	if err != nil {
+		return err
+	}
+	for key, value := range config {
+		if !given[key] {
+			if key == "assert" {
+				o.Assert = value
+			} else {
+				o.Style = value
+			}
+		}
+	}
+	if err := validate("assert", o.Assert); err != nil {
+		return err
+	}
+	if err := validate("style", o.Style); err != nil {
+		return err
+	}
+	if !given["assert"] && config["assert"] == "" && terminal() {
+		fmt.Fprintln(os.Stderr, "Using default assert=testify")
+	}
+	if o.JSON {
+		return json.NewEncoder(os.Stdout).Encode(o)
+	}
+	_, err = fmt.Fprintf(os.Stdout, "%s: dry-run=%t write=%t json=%t verify=%t count=%d trust=%v suite=%q parallelize=%t assert=%s style=%s\n", o.Command, o.DryRun, o.Write, o.JSON, o.Verify, o.Count, o.Trust, o.Suite, o.Parallelize, o.Assert, o.Style)
+	return err
+}
+
+func validate(key, value string) error {
+	switch key {
+	case "assert":
+		if value == "testify" || value == "stdlib" {
+			return nil
+		}
+		return fmt.Errorf("assert %q: expected testify or stdlib", value)
+	case "style":
+		if value == "fixture" || value == "functions" {
+			return nil
+		}
+		return fmt.Errorf("style %q: expected fixture or functions", value)
+	default:
+		return fmt.Errorf("unrecognized setting %q", key)
+	}
+}
+
+// Find the repository root using directory markers, without reading source files.
+func readConfig() (map[string]string, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return nil, fmt.Errorf("locate .unsuite.yaml: %w", err)
+	}
+	root := dir
+	for {
+		root = dir
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			break
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			root, err = os.Getwd()
+			if err != nil {
+				return nil, err
+			}
+			break
+		}
+		dir = parent
+	}
+	path := filepath.Join(root, ".unsuite.yaml")
+	data, err := os.ReadFile(path)
+	result := map[string]string{}
+	if errors.Is(err, os.ErrNotExist) {
+		return result, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read .unsuite.yaml: %w", err)
+	}
+	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, ":")
+		if !ok {
+			return nil, fmt.Errorf(".unsuite.yaml line %d: expected setting: value", i+1)
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		if before, _, found := strings.Cut(value, " #"); found {
+			value = strings.TrimSpace(before)
+		}
+		value = strings.Trim(value, "\"'")
+		if err := validate(key, value); err != nil {
+			return nil, fmt.Errorf(".unsuite.yaml: %w", err)
+		}
+		if _, exists := result[key]; exists {
+			return nil, fmt.Errorf(".unsuite.yaml: duplicate setting %q", key)
+		}
+		result[key] = value
+	}
+	return result, nil
+}
+
+func terminal() bool {
+	switch os.Getenv("UNSUITE_TERMINAL") {
+	case "1":
+		return true
+	case "0":
+		return false
+	}
+	return stdoutTerminal()
+}
