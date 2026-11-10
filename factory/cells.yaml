@@ -26,5 +26,5 @@ cells:
     paths: ["bench/**"]
     deps: ["cli"]
   - name: app
-    paths: ["cmd/**"]
+    paths: ["cmd/app/**"]
 
