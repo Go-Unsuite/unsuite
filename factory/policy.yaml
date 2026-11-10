@@ -1,0 +1,11 @@
+version: 1
+route:
+  adapter: claude
+  egress: [api.anthropic.com]
+verify:
+  command: [go, test, ./...]
+lanes:
+  fast_kinds: [mechanical]
+limits:
+  max_acs: 5
+  run_timeout: 20m

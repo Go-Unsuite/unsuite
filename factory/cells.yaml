@@ -1,0 +1,30 @@
+cells:
+  - name: cli
+    paths: ["cmd/unsuite/**"]
+    deps: ["package-loading", "suite-model", "safety-analysis", "rewrite-plan", "code-rewrite", "verification"]
+  - name: package-loading
+    paths: ["internal/load/**"]
+  - name: suite-model
+    paths: ["internal/model/**"]
+    deps: ["package-loading"]
+  - name: safety-analysis
+    paths: ["internal/analysis/**"]
+    deps: ["suite-model"]
+  - name: rewrite-plan
+    paths: ["internal/plan/**"]
+    deps: ["suite-model", "safety-analysis"]
+  - name: code-rewrite
+    paths: ["internal/rewrite/**"]
+    deps: ["rewrite-plan"]
+  - name: verification
+    paths: ["internal/verify/**"]
+  - name: golden-fixtures
+    paths: ["testdata/**"]
+  - name: docs
+    paths: ["docs/**", "AGENTS.md", "README.md"]
+  - name: benchmarks
+    paths: ["bench/**"]
+    deps: ["cli"]
+  - name: app
+    paths: ["cmd/**"]
+
