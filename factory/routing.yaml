@@ -1,0 +1,55 @@
+# Claude Code for brainstorming and writing, sized to the task; Codex for code.
+# Signed-in CLIs, no API keys. Protected: change through a factory review.
+reserve: 0.25
+audit_rate: 0
+routes:
+  claude-opus: {adapter: claude, model: opus, context: 200000, data_class: internal, egress: [api.anthropic.com]}
+  claude-sonnet: {adapter: claude, model: sonnet, context: 200000, data_class: internal, egress: [api.anthropic.com]}
+  claude-haiku: {adapter: claude, model: haiku, context: 200000, data_class: internal, egress: [api.anthropic.com]}
+  codex: {adapter: codex, context: 272000, data_class: internal, egress: [api.openai.com, auth.openai.com, chatgpt.com]}
+# Minimum valid floors: acceptance may be zero, evidence must be at least one.
+roles:
+  breakdown:
+    routes: [claude-opus]
+    default: claude-opus
+    floor: {acceptance: 0, evidence: 1}
+  intake:
+    routes: [claude-sonnet]
+    default: claude-sonnet
+    floor: {acceptance: 0, evidence: 1}
+  answer:
+    routes: [claude-sonnet]
+    default: claude-sonnet
+    floor: {acceptance: 0, evidence: 1}
+  spec:
+    routes: [claude-sonnet]
+    default: claude-sonnet
+    floor: {acceptance: 0, evidence: 1}
+  plan:
+    routes: [claude-sonnet]
+    default: claude-sonnet
+    floor: {acceptance: 0, evidence: 1}
+  direction:
+    routes: [claude-sonnet]
+    default: claude-sonnet
+    floor: {acceptance: 0, evidence: 1}
+  triage:
+    routes: [claude-haiku]
+    default: claude-haiku
+    floor: {acceptance: 0, evidence: 1}
+  worker-test:
+    routes: [codex]
+    default: codex
+    floor: {acceptance: 0, evidence: 1}
+  worker-code:
+    routes: [codex]
+    default: codex
+    floor: {acceptance: 0, evidence: 1}
+  review:
+    routes: [claude-sonnet]
+    default: claude-sonnet
+    floor: {acceptance: 0, evidence: 1}
+  explore:
+    routes: [claude-sonnet]
+    default: claude-sonnet
+    floor: {acceptance: 0, evidence: 1}
