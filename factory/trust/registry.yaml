@@ -1,0 +1,13 @@
+# Dependencies a change may add (TRU-01). Anything not listed stops the
+# change and asks the builder. "*" means any version from the module proxy.
+go:
+  - name: golang.org/x/tools
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-10
+    reason: go/packages loads test packages with type information for analyze.
+  - name: github.com/stretchr/testify
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-10
+    reason: The tool analyzes and migrates testify suites; samples and tests use it.
