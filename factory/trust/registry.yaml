@@ -36,3 +36,8 @@ go:
     vetted_by: mchau
     vetted_at: 2026-11-10
     reason: Required by github.com/stretchr/testify.
+  - name: github.com/stretchr/objx
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-11
+    reason: Required by github.com/stretchr/testify (its mock package).
