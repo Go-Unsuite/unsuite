@@ -88,7 +88,13 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 		return nil, fmt.Errorf("discover suites: resolve directory: %w", err)
 	}
 	report := &Report{Suites: []Suite{}, Tests: []Test{}}
-	seenSuites, seenTests := map[string]bool{}, map[string]bool{}
+	seenTests := map[string]bool{}
+	allSuites := map[string]*Suite{}
+	type pendingTest struct {
+		test    Test
+		started map[string]bool
+	}
+	var pending []pendingTest
 	// The test variant includes the ordinary package's declarations plus tests.
 	// Prefer it so a suite declared outside a test file keeps its entry points.
 	byPath := map[string]*load.Package{}
@@ -169,6 +175,7 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 						suite.Fields = append(suite.Fields, Field{Name: f.Name(), Type: types.TypeString(f.Type(), func(p *types.Package) string { return p.Name() }), Position: pos(f.Pos())})
 					}
 					suites[named] = suite
+					allSuites[suiteTypeKey(named)] = suite
 				}
 			}
 		}
@@ -200,7 +207,7 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 				continue
 			}
 			test := Test{Name: f.Name.Name, Package: p.PkgPath, Position: pos(f.Pos()), Subtests: subtests(p, f.Body, pos)}
-			started := map[*Suite]bool{}
+			started := map[string]bool{}
 			ast.Inspect(f.Body, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok || len(call.Args) != 2 {
@@ -212,33 +219,42 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 				}
 				fn, ok := p.TypesInfo.Uses[sel.Sel].(*types.Func)
 				if ok && fn.Pkg() != nil && fn.Pkg().Path() == "github.com/stretchr/testify/suite" && fn.Name() == "Run" {
-					if suite := suites[underlyingNamed(p.TypesInfo.TypeOf(call.Args[1]))]; suite != nil {
-						started[suite] = true
+					if named := underlyingNamed(p.TypesInfo.TypeOf(call.Args[1])); named != nil {
+						started[suiteTypeKey(named)] = true
 					}
 				}
 				return true
 			})
-			for suite := range started {
+			pending = append(pending, pendingTest{test: test, started: started})
+		}
+	}
+	// Resolve entry points after discovering all packages, using type identity
+	// that is stable across the ordinary and test package variants.
+	for _, item := range pending {
+		test := item.test
+		key := fmt.Sprintf("%s:%s:%d", test.Package, test.Position.File, test.Position.Line)
+		if seenTests[key] {
+			continue
+		}
+		seenTests[key] = true
+		started := false
+		for name := range item.started {
+			if suite := allSuites[name]; suite != nil {
 				suite.EntryPoints = append(suite.EntryPoints, cloneTest(test))
-			}
-			key := fmt.Sprintf("%s:%s:%d", test.Package, test.Position.File, test.Position.Line)
-			if len(started) == 0 && !seenTests[key] {
-				report.Tests = append(report.Tests, test)
-				seenTests[key] = true
+				started = true
 			}
 		}
-		for _, suite := range suites {
-			sort.Slice(suite.Fields, func(i, j int) bool { return suite.Fields[i].Name < suite.Fields[j].Name })
-			for _, methods := range [][]Method{suite.Hooks, suite.Tests, suite.Helpers} {
-				sort.Slice(methods, func(i, j int) bool { return methods[i].Name < methods[j].Name })
-			}
-			sortTests(suite.EntryPoints)
-			key := fmt.Sprintf("%s:%s:%d:%s", suite.Package, suite.Position.File, suite.Position.Line, suite.Name)
-			if !seenSuites[key] {
-				report.Suites = append(report.Suites, *suite)
-				seenSuites[key] = true
-			}
+		if !started {
+			report.Tests = append(report.Tests, test)
 		}
+	}
+	for _, suite := range allSuites {
+		sort.Slice(suite.Fields, func(i, j int) bool { return suite.Fields[i].Name < suite.Fields[j].Name })
+		for _, methods := range [][]Method{suite.Hooks, suite.Tests, suite.Helpers} {
+			sort.Slice(methods, func(i, j int) bool { return methods[i].Name < methods[j].Name })
+		}
+		sortTests(suite.EntryPoints)
+		report.Suites = append(report.Suites, *suite)
 	}
 	sort.Slice(report.Suites, func(i, j int) bool {
 		a, b := report.Suites[i], report.Suites[j]
@@ -252,6 +268,10 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 	})
 	sortTests(report.Tests)
 	return report, nil
+}
+
+func suiteTypeKey(n *types.Named) string {
+	return n.Obj().Pkg().Path() + "." + n.Obj().Name()
 }
 
 func underlyingNamed(t types.Type) *types.Named {
@@ -361,6 +381,7 @@ func describeMethod(p *load.Package, f *ast.FuncDecl, receiver *types.Var, pos f
 	// assignments and increments also read the previous value.
 	writeSelectors := map[*ast.SelectorExpr]bool{}
 	readWrites := map[*ast.SelectorExpr]bool{}
+	addresses := map[types.Object]ast.Expr{}
 	var markWrite func(ast.Expr, bool)
 	markWrite = func(e ast.Expr, read bool) {
 		switch e := e.(type) {
@@ -368,16 +389,33 @@ func describeMethod(p *load.Package, f *ast.FuncDecl, receiver *types.Var, pos f
 			markWrite(e.X, read)
 		case *ast.SelectorExpr:
 			writeSelectors[e] = true
-			readWrites[e] = read
+			readWrites[e] = readWrites[e] || read
 		case *ast.IndexExpr:
 			markWrite(e.X, true)
 		case *ast.StarExpr:
-			markWrite(e.X, true)
+			if id, ok := ast.Unparen(e.X).(*ast.Ident); ok {
+				if target := addresses[p.TypesInfo.ObjectOf(id)]; target != nil {
+					markWrite(target, read)
+				}
+			} else if address, ok := ast.Unparen(e.X).(*ast.UnaryExpr); ok && address.Op == token.AND {
+				markWrite(address.X, read)
+			} else {
+				markWrite(e.X, true)
+			}
 		}
 	}
 	ast.Inspect(f.Body, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
+			for i, lhs := range n.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && i < len(n.Rhs) {
+					obj := p.TypesInfo.ObjectOf(id)
+					delete(addresses, obj)
+					if address, ok := ast.Unparen(n.Rhs[i]).(*ast.UnaryExpr); ok && address.Op == token.AND {
+						addresses[obj] = address.X
+					}
+				}
+			}
 			for _, e := range n.Lhs {
 				markWrite(e, n.Tok != token.ASSIGN && n.Tok != token.DEFINE)
 			}
@@ -431,11 +469,7 @@ func describeMethod(p *load.Package, f *ast.FuncDecl, receiver *types.Var, pos f
 		return true
 	})
 	ast.Inspect(f.Body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
+		sel, ok := n.(*ast.SelectorExpr)
 		if !ok || !isReceiver(sel.X) {
 			return true
 		}

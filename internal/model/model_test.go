@@ -70,3 +70,107 @@ func TestAC2_ExactFieldAccessAndMethodCalls(t *testing.T) {
 		t.Errorf("missing suites: %v", expected)
 	}
 }
+
+func discoverFixture(t *testing.T, fixture string) *model.Report {
+	t.Helper()
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOSUMDB", "off")
+	dir, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	packages, err := load.Packages(context.Background(), dir, []string{"./testdata/discovery/" + fixture})
+	if err != nil {
+		t.Fatalf("load %s fixture: %v", fixture, err)
+	}
+	report, err := model.Discover(packages, dir)
+	if err != nil {
+		t.Fatalf("discover %s fixture: %v", fixture, err)
+	}
+	if report == nil {
+		t.Fatal("Discover returned nil report")
+	}
+	return report
+}
+
+func fixtureSuite(t *testing.T, report *model.Report, name string) model.Suite {
+	t.Helper()
+	for _, s := range report.Suites {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("expected suite %s, got %v", name, report.Suites)
+	return model.Suite{}
+}
+
+func TestAC1_ExternalEntryPointRetainsSubtests(t *testing.T) {
+	report := discoverFixture(t, "external")
+	s := fixtureSuite(t, report, "S")
+	for _, ordinary := range report.Tests {
+		if ordinary.Name == "TestX" {
+			t.Error("TestX starts S and must not appear as an ordinary test")
+		}
+	}
+	if len(s.EntryPoints) != 1 || s.EntryPoints[0].Name != "TestX" {
+		t.Fatalf("S entry points = %v, want only TestX", s.EntryPoints)
+	}
+	entry := s.EntryPoints[0]
+	if entry.Package != "github.com/mchau/unsuite/testdata/discovery/external_test" {
+		t.Errorf("TestX package = %q, want external test package", entry.Package)
+	}
+	if len(entry.Subtests) != 1 || entry.Subtests[0].Name != "outer" {
+		t.Fatalf("TestX subtests = %v, want outer", entry.Subtests)
+	}
+	nested := entry.Subtests[0].Subtests
+	if len(nested) != 1 || nested[0].Name != "inner" {
+		t.Errorf("outer subtests = %v, want inner", nested)
+	}
+}
+
+func TestAC2_AddressWriteRecordsField(t *testing.T) {
+	s := fixtureSuite(t, discoverFixture(t, "addresses"), "AddressSuite")
+	for _, method := range s.Tests {
+		if method.Name == "TestAddressWrite" {
+			if !reflect.DeepEqual(method.Writes, []string{"Count"}) {
+				t.Errorf("TestAddressWrite writes = %v, want [Count] for p := &s.Count; *p = 1", method.Writes)
+			}
+			return
+		}
+	}
+	t.Fatal("missing AddressSuite.TestAddressWrite")
+}
+
+func TestAC3_MethodValuesAndGoCallsRecordCallee(t *testing.T) {
+	s := fixtureSuite(t, discoverFixture(t, "addresses"), "AddressSuite")
+	for _, name := range []string{"TestMethodValue", "TestGoCall"} {
+		t.Run(name, func(t *testing.T) {
+			for _, method := range s.Tests {
+				if method.Name == name {
+					if !reflect.DeepEqual(method.Calls, []string{"helper"}) {
+						t.Errorf("%s calls = %v, want [helper]", name, method.Calls)
+					}
+					return
+				}
+			}
+			t.Fatalf("missing AddressSuite.%s", name)
+		})
+	}
+}
+
+func TestAC4_TestVariantsDoNotDuplicateSuiteOrEntryPoint(t *testing.T) {
+	report := discoverFixture(t, "external")
+	if len(report.Suites) != 1 {
+		t.Fatalf("suite count = %d, want exactly one S across test variants", len(report.Suites))
+	}
+	s := report.Suites[0]
+	if s.Name != "S" {
+		t.Fatalf("suite name = %q, want S", s.Name)
+	}
+	if len(s.EntryPoints) != 1 || s.EntryPoints[0].Name != "TestX" {
+		t.Errorf("S entry points = %v, want exactly one TestX across test variants", s.EntryPoints)
+	}
+	if len(report.Tests) != 1 || report.Tests[0].Name != "TestOrdinary" {
+		t.Errorf("ordinary tests = %v, want exactly one TestOrdinary", report.Tests)
+	}
+}
