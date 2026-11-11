@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,6 +11,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/mchau/unsuite/internal/load"
+	"github.com/mchau/unsuite/internal/model"
 )
 
 type options struct {
@@ -76,8 +80,15 @@ func execute(args []string) error {
 		}
 		return err
 	}
-	if f.NArg() != 0 {
+	if o.Command == "migrate" && f.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", f.Arg(0))
+	}
+	if o.Command == "analyze" {
+		for _, pattern := range f.Args() {
+			if strings.HasPrefix(pattern, "-") {
+				return fmt.Errorf("flags go before patterns: %q", pattern)
+			}
+		}
 	}
 	given := map[string]bool{}
 	f.Visit(func(value *flag.Flag) { given[value.Name] = true })
@@ -109,10 +120,68 @@ func execute(args []string) error {
 	if !given["assert"] && config["assert"] == "" && terminal() {
 		fmt.Fprintln(os.Stderr, "Using default assert=testify")
 	}
+	if o.Command == "analyze" {
+		dir, err := os.Getwd()
+		if err != nil {
+			return fmt.Errorf("analyze: working directory: %w", err)
+		}
+		packages, err := load.Packages(context.Background(), dir, f.Args())
+		if err != nil {
+			return err
+		}
+		report, err := model.Discover(packages, dir)
+		if err != nil {
+			return err
+		}
+		if o.JSON {
+			return json.NewEncoder(os.Stdout).Encode(report)
+		}
+		return printReport(report)
+	}
 	if o.JSON {
 		return json.NewEncoder(os.Stdout).Encode(o)
 	}
 	_, err = fmt.Fprintf(os.Stdout, "%s: dry-run=%t write=%t json=%t verify=%t count=%d trust=%v suite=%q parallelize=%t assert=%s style=%s\n", o.Command, o.DryRun, o.Write, o.JSON, o.Verify, o.Count, o.Trust, o.Suite, o.Parallelize, o.Assert, o.Style)
+	return err
+}
+
+func printReport(report *model.Report) error {
+	var out strings.Builder
+	position := func(p model.Position) string {
+		return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.Column)
+	}
+	var subtests func([]model.Subtest, string)
+	subtests = func(tests []model.Subtest, indent string) {
+		for _, test := range tests {
+			fmt.Fprintf(&out, "%ssubtest %s (%s)\n", indent, test.Name, position(test.Position))
+			subtests(test.Subtests, indent+"  ")
+		}
+	}
+	test := func(t model.Test, indent string) {
+		fmt.Fprintf(&out, "%stest %s (%s)\n", indent, t.Name, position(t.Position))
+		subtests(t.Subtests, indent+"  ")
+	}
+	for _, suite := range report.Suites {
+		fmt.Fprintf(&out, "suite %s (%s)\n", suite.Name, position(suite.Position))
+		for _, entry := range suite.EntryPoints {
+			test(entry, "  entry point ")
+		}
+		for _, field := range suite.Fields {
+			fmt.Fprintf(&out, "  field %s %s (%s)\n", field.Name, field.Type, position(field.Position))
+		}
+		for _, group := range []struct {
+			name    string
+			methods []model.Method
+		}{{"hook", suite.Hooks}, {"test", suite.Tests}, {"helper", suite.Helpers}} {
+			for _, method := range group.methods {
+				fmt.Fprintf(&out, "  %s %s (%s) reads=%v writes=%v calls=%v\n", group.name, method.Name, position(method.Position), method.Reads, method.Writes, method.Calls)
+			}
+		}
+	}
+	for _, ordinary := range report.Tests {
+		test(ordinary, "")
+	}
+	_, err := fmt.Fprint(os.Stdout, out.String())
 	return err
 }
 

@@ -1,0 +1,466 @@
+package model
+
+import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"path/filepath"
+	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/mchau/unsuite/internal/load"
+)
+
+// Position identifies a declaration or call. File is relative to the working
+// directory supplied to Discover; Line and Column are one-based.
+type Position struct {
+	File   string `json:"file"`
+	Line   int    `json:"line"`
+	Column int    `json:"column"`
+}
+
+// Report describes discovered suites and ordinary tests.
+// All slices are sorted deterministically, including field and method references.
+type Report struct {
+	Suites []Suite `json:"suites"`
+	Tests  []Test  `json:"tests"`
+}
+
+// Suite describes a type directly embedding testify's suite.Suite.
+type Suite struct {
+	Name        string   `json:"name"`
+	Package     string   `json:"package"`
+	Position    Position `json:"position"`
+	EntryPoints []Test   `json:"entry_points"`
+	Fields      []Field  `json:"fields"`
+	Hooks       []Method `json:"hooks"`
+	Tests       []Method `json:"tests"`
+	Helpers     []Method `json:"helpers"`
+}
+
+// Field describes a suite field and its Go type.
+type Field struct {
+	Name     string   `json:"name"`
+	Type     string   `json:"type"`
+	Position Position `json:"position"`
+}
+
+// Method records unique names of suite fields read or written and suite methods
+// called by this method. A field may appear in both Reads and Writes.
+type Method struct {
+	Name     string   `json:"name"`
+	Position Position `json:"position"`
+	Reads    []string `json:"reads"`
+	Writes   []string `json:"writes"`
+	Calls    []string `json:"calls"`
+}
+
+// Test describes a TestX(t *testing.T) declaration and its t.Run subtests.
+// Suite entry points are excluded from Report.Tests and recorded on each suite
+// they start; each entry point retains its own subtest values.
+type Test struct {
+	Name     string    `json:"name"`
+	Package  string    `json:"package"`
+	Position Position  `json:"position"`
+	Subtests []Subtest `json:"subtests"`
+}
+
+// Subtest describes a t.Run call, including nested subtests.
+type Subtest struct {
+	Name     string    `json:"name"`
+	Position Position  `json:"position"`
+	Subtests []Subtest `json:"subtests"`
+}
+
+// Discover builds a report from loaded packages without changing source files.
+// Paths are relative to dir even when dir is reached through a symlink.
+// Declarations without bodies are skipped.
+func Discover(packages []*load.Package, dir string) (*Report, error) {
+	base, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("discover suites: %w", err)
+	}
+	base, err = filepath.EvalSymlinks(base)
+	if err != nil {
+		return nil, fmt.Errorf("discover suites: resolve directory: %w", err)
+	}
+	report := &Report{Suites: []Suite{}, Tests: []Test{}}
+	seenSuites, seenTests := map[string]bool{}, map[string]bool{}
+	// The test variant includes the ordinary package's declarations plus tests.
+	// Prefer it so a suite declared outside a test file keeps its entry points.
+	byPath := map[string]*load.Package{}
+	for _, p := range packages {
+		previous := byPath[p.PkgPath]
+		if previous == nil || len(p.Syntax) > len(previous.Syntax) || (len(p.Syntax) == len(previous.Syntax) && p.ID < previous.ID) {
+			byPath[p.PkgPath] = p
+		}
+	}
+	paths := make([]string, 0, len(byPath))
+	for path := range byPath {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		p := byPath[path]
+		positions := map[string]string{}
+		for _, file := range p.Syntax {
+			filename := p.Fset.Position(file.Pos()).Filename
+			canonical, err := filepath.EvalSymlinks(filename)
+			if err != nil {
+				return nil, fmt.Errorf("discover suites: resolve %s: %w", filename, err)
+			}
+			relative, err := filepath.Rel(base, canonical)
+			if err != nil {
+				return nil, fmt.Errorf("discover suites: relative path: %w", err)
+			}
+			positions[filename] = filepath.ToSlash(relative)
+		}
+		pos := func(at token.Pos) Position {
+			v := p.Fset.Position(at)
+			return Position{File: positions[v.Filename], Line: v.Line, Column: v.Column}
+		}
+		suites := map[*types.Named]*Suite{}
+		var functions []*ast.FuncDecl
+		for _, file := range p.Syntax {
+			for _, decl := range file.Decls {
+				if f, ok := decl.(*ast.FuncDecl); ok {
+					if f.Body != nil {
+						functions = append(functions, f)
+					}
+					continue
+				}
+				g, ok := decl.(*ast.GenDecl)
+				if !ok {
+					continue
+				}
+				for _, spec := range g.Specs {
+					t, ok := spec.(*ast.TypeSpec)
+					if !ok {
+						continue
+					}
+					obj, ok := p.TypesInfo.Defs[t.Name].(*types.TypeName)
+					if !ok || obj.IsAlias() {
+						continue
+					}
+					named, ok := obj.Type().(*types.Named)
+					if !ok {
+						continue
+					}
+					st, ok := named.Underlying().(*types.Struct)
+					if !ok {
+						continue
+					}
+					direct := false
+					for i := 0; i < st.NumFields(); i++ {
+						f := st.Field(i)
+						if f.Embedded() && namedType(f.Type(), "github.com/stretchr/testify/suite", "Suite") {
+							direct = true
+						}
+					}
+					if !direct {
+						continue
+					}
+					suite := &Suite{Name: t.Name.Name, Package: p.PkgPath, Position: pos(t.Pos())}
+					for i := 0; i < st.NumFields(); i++ {
+						f := st.Field(i)
+						suite.Fields = append(suite.Fields, Field{Name: f.Name(), Type: types.TypeString(f.Type(), func(p *types.Package) string { return p.Name() }), Position: pos(f.Pos())})
+					}
+					suites[named] = suite
+				}
+			}
+		}
+		for _, f := range functions {
+			obj, ok := p.TypesInfo.Defs[f.Name].(*types.Func)
+			if !ok {
+				continue
+			}
+			sig := obj.Type().(*types.Signature)
+			if sig.Recv() != nil {
+				suite := suites[underlyingNamed(sig.Recv().Type())]
+				if suite == nil {
+					continue
+				}
+				m := describeMethod(p, f, sig.Recv(), pos)
+				switch f.Name.Name {
+				case "SetupSuite", "TearDownSuite", "SetupTest", "TearDownTest", "BeforeTest", "AfterTest", "SetupSubTest", "TearDownSubTest":
+					suite.Hooks = append(suite.Hooks, m)
+				default:
+					if strings.HasPrefix(m.Name, "Test") {
+						suite.Tests = append(suite.Tests, m)
+					} else {
+						suite.Helpers = append(suite.Helpers, m)
+					}
+				}
+				continue
+			}
+			if !testName(f.Name.Name) || sig.Params().Len() != 1 || sig.Results().Len() != 0 || !testingPointer(sig.Params().At(0).Type()) {
+				continue
+			}
+			test := Test{Name: f.Name.Name, Package: p.PkgPath, Position: pos(f.Pos()), Subtests: subtests(p, f.Body, pos)}
+			started := map[*Suite]bool{}
+			ast.Inspect(f.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) != 2 {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				fn, ok := p.TypesInfo.Uses[sel.Sel].(*types.Func)
+				if ok && fn.Pkg() != nil && fn.Pkg().Path() == "github.com/stretchr/testify/suite" && fn.Name() == "Run" {
+					if suite := suites[underlyingNamed(p.TypesInfo.TypeOf(call.Args[1]))]; suite != nil {
+						started[suite] = true
+					}
+				}
+				return true
+			})
+			for suite := range started {
+				suite.EntryPoints = append(suite.EntryPoints, cloneTest(test))
+			}
+			key := fmt.Sprintf("%s:%s:%d", test.Package, test.Position.File, test.Position.Line)
+			if len(started) == 0 && !seenTests[key] {
+				report.Tests = append(report.Tests, test)
+				seenTests[key] = true
+			}
+		}
+		for _, suite := range suites {
+			sort.Slice(suite.Fields, func(i, j int) bool { return suite.Fields[i].Name < suite.Fields[j].Name })
+			for _, methods := range [][]Method{suite.Hooks, suite.Tests, suite.Helpers} {
+				sort.Slice(methods, func(i, j int) bool { return methods[i].Name < methods[j].Name })
+			}
+			sortTests(suite.EntryPoints)
+			key := fmt.Sprintf("%s:%s:%d:%s", suite.Package, suite.Position.File, suite.Position.Line, suite.Name)
+			if !seenSuites[key] {
+				report.Suites = append(report.Suites, *suite)
+				seenSuites[key] = true
+			}
+		}
+	}
+	sort.Slice(report.Suites, func(i, j int) bool {
+		a, b := report.Suites[i], report.Suites[j]
+		if a.Package != b.Package {
+			return a.Package < b.Package
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return positionLess(a.Position, b.Position)
+	})
+	sortTests(report.Tests)
+	return report, nil
+}
+
+func underlyingNamed(t types.Type) *types.Named {
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, _ := types.Unalias(t).(*types.Named)
+	return n
+}
+
+func namedType(t types.Type, path, name string) bool {
+	n := underlyingNamed(t)
+	return n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == path && n.Obj().Name() == name
+}
+
+func testingPointer(t types.Type) bool {
+	p, ok := t.(*types.Pointer)
+	return ok && namedType(p.Elem(), "testing", "T")
+}
+
+func testName(name string) bool {
+	if !strings.HasPrefix(name, "Test") {
+		return false
+	}
+	for _, r := range strings.TrimPrefix(name, "Test") {
+		return !unicode.IsLower(r)
+	}
+	return true
+}
+
+func positionLess(a, b Position) bool {
+	if a.File != b.File {
+		return a.File < b.File
+	}
+	if a.Line != b.Line {
+		return a.Line < b.Line
+	}
+	return a.Column < b.Column
+}
+
+func sortTests(tests []Test) {
+	sort.Slice(tests, func(i, j int) bool {
+		a, b := tests[i], tests[j]
+		if a.Package != b.Package {
+			return a.Package < b.Package
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return positionLess(a.Position, b.Position)
+	})
+}
+
+func cloneTest(t Test) Test {
+	t.Subtests = cloneSubtests(t.Subtests)
+	return t
+}
+
+func cloneSubtests(subs []Subtest) []Subtest {
+	if subs == nil {
+		return nil
+	}
+	result := make([]Subtest, len(subs))
+	for i, s := range subs {
+		result[i] = s
+		result[i].Subtests = cloneSubtests(s.Subtests)
+	}
+	return result
+}
+
+func subtests(p *load.Package, body *ast.BlockStmt, pos func(token.Pos) Position) []Subtest {
+	var result []Subtest
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Run" || !testingPointer(p.TypesInfo.TypeOf(sel.X)) {
+			return true
+		}
+		name := ""
+		if value := p.TypesInfo.Types[call.Args[0]].Value; value != nil && value.Kind() == constant.String {
+			name = constant.StringVal(value)
+		} else {
+			name = types.ExprString(call.Args[0])
+		}
+		sub := Subtest{Name: name, Position: pos(call.Pos())}
+		if callback, ok := call.Args[1].(*ast.FuncLit); ok {
+			sub.Subtests = subtests(p, callback.Body, pos)
+		}
+		result = append(result, sub)
+		return false
+	})
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Name != result[j].Name {
+			return result[i].Name < result[j].Name
+		}
+		return positionLess(result[i].Position, result[j].Position)
+	})
+	return result
+}
+
+func describeMethod(p *load.Package, f *ast.FuncDecl, receiver *types.Var, pos func(token.Pos) Position) Method {
+	reads, writes, calls := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	// A selector on the assignment's left side writes its field; compound
+	// assignments and increments also read the previous value.
+	writeSelectors := map[*ast.SelectorExpr]bool{}
+	readWrites := map[*ast.SelectorExpr]bool{}
+	var markWrite func(ast.Expr, bool)
+	markWrite = func(e ast.Expr, read bool) {
+		switch e := e.(type) {
+		case *ast.ParenExpr:
+			markWrite(e.X, read)
+		case *ast.SelectorExpr:
+			writeSelectors[e] = true
+			readWrites[e] = read
+		case *ast.IndexExpr:
+			markWrite(e.X, true)
+		case *ast.StarExpr:
+			markWrite(e.X, true)
+		}
+	}
+	ast.Inspect(f.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, e := range n.Lhs {
+				markWrite(e, n.Tok != token.ASSIGN && n.Tok != token.DEFINE)
+			}
+		case *ast.IncDecStmt:
+			markWrite(n.X, true)
+		case *ast.RangeStmt:
+			if n.Key != nil {
+				markWrite(n.Key, false)
+			}
+			if n.Value != nil {
+				markWrite(n.Value, false)
+			}
+		}
+		return true
+	})
+	isReceiver := func(e ast.Expr) bool {
+		for {
+			paren, ok := e.(*ast.ParenExpr)
+			if !ok {
+				break
+			}
+			e = paren.X
+		}
+		id, ok := e.(*ast.Ident)
+		return ok && p.TypesInfo.Uses[id] == receiver
+	}
+	ast.Inspect(f.Body, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok || !isReceiver(sel.X) {
+			return true
+		}
+		selection := p.TypesInfo.Selections[sel]
+		if selection == nil {
+			return true
+		}
+		if field, ok := selection.Obj().(*types.Var); ok && field.IsField() {
+			// Promoted fields belong to the embedded type rather than this suite.
+			if len(selection.Index()) != 1 {
+				return true
+			}
+			name := field.Name()
+			if writeSelectors[sel] {
+				writes[name] = true
+				if readWrites[sel] {
+					reads[name] = true
+				}
+			} else {
+				reads[name] = true
+			}
+		}
+		return true
+	})
+	ast.Inspect(f.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || !isReceiver(sel.X) {
+			return true
+		}
+		selection := p.TypesInfo.Selections[sel]
+		if selection == nil {
+			return true
+		}
+		fn, ok := selection.Obj().(*types.Func)
+		if !ok {
+			return true
+		}
+		sig := fn.Type().(*types.Signature)
+		if sig.Recv() != nil && underlyingNamed(sig.Recv().Type()) == underlyingNamed(receiver.Type()) {
+			calls[fn.Name()] = true
+		}
+		return true
+	})
+	return Method{Name: f.Name.Name, Position: pos(f.Pos()), Reads: sortedNames(reads), Writes: sortedNames(writes), Calls: sortedNames(calls)}
+}
+
+func sortedNames(set map[string]bool) []string {
+	var names []string
+	for name := range set {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
