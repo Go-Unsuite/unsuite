@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "package": "github.com/mchau/unsuite/testdata/plan/mixed",
+      "path": "testdata/plan/mixed/sample_test.go",
+      "suites": [
+        {
+          "name": "MixedSuite",
+          "position": "testdata/plan/mixed/sample_test.go:10:6",
+          "action": "convert",
+          "reasons": [],
+          "conversion": {
+            "new_file": "testdata/plan/mixed/mixed_test.go",
+            "fixture": {
+              "type": "mixedFixture",
+              "constructor": "newMixedFixture",
+              "fields": []
+            },
+            "hooks": [],
+            "helpers": [],
+            "tests": [
+              {
+                "method": {
+                  "name": "TestProcess",
+                  "position": "testdata/plan/mixed/sample_test.go:14:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "name": "TestMixed_Process",
+                "parallel": false
+              },
+              {
+                "method": {
+                  "name": "TestSafe",
+                  "position": "testdata/plan/mixed/sample_test.go:12:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "name": "TestMixed_Safe",
+                "parallel": true
+              },
+              {
+                "method": {
+                  "name": "TestShared",
+                  "position": "testdata/plan/mixed/sample_test.go:13:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "name": "TestMixed_Shared",
+                "parallel": false
+              }
+            ],
+            "entry_points": [
+              {
+                "name": "TestMixedSuite",
+                "package": "github.com/mchau/unsuite/testdata/plan/mixed",
+                "position": "testdata/plan/mixed/sample_test.go:15:1",
+                "subtests": null
+              }
+            ]
+          }
+        }
+      ],
+      "tests": [
+        {
+          "name": "TestOrdinaryProcess",
+          "position": "testdata/plan/mixed/sample_test.go:18:1",
+          "parallel": false
+        },
+        {
+          "name": "TestOrdinarySafe",
+          "position": "testdata/plan/mixed/sample_test.go:16:1",
+          "parallel": true
+        },
+        {
+          "name": "TestOrdinaryShared",
+          "position": "testdata/plan/mixed/sample_test.go:17:1",
+          "parallel": false
+        }
+      ]
+    }
+  ]
+}

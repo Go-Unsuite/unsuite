@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "package": "github.com/mchau/unsuite/testdata/plan/ordinarycollision",
+      "path": "testdata/plan/ordinarycollision/ordinary_test.go",
+      "suites": [],
+      "tests": [
+        {
+          "name": "TestRewards_X",
+          "position": "testdata/plan/ordinarycollision/ordinary_test.go:5:1",
+          "parallel": true
+        }
+      ]
+    },
+    {
+      "package": "github.com/mchau/unsuite/testdata/plan/ordinarycollision",
+      "path": "testdata/plan/ordinarycollision/sample_test.go",
+      "suites": [
+        {
+          "name": "RewardsSuite",
+          "position": "testdata/plan/ordinarycollision/sample_test.go:8:6",
+          "action": "unchanged",
+          "reasons": [
+            {
+              "code": "collision",
+              "message": "Generated file, fixture or test name collision with another suite or existing declaration in the directory."
+            }
+          ]
+        }
+      ],
+      "tests": []
+    }
+  ]
+}

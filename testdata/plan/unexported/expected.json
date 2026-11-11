@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "package": "github.com/mchau/unsuite/testdata/plan/unexported",
+      "path": "testdata/plan/unexported/sample_test.go",
+      "suites": [
+        {
+          "name": "rewardsSuite",
+          "position": "testdata/plan/unexported/sample_test.go:8:6",
+          "action": "convert",
+          "reasons": [],
+          "conversion": {
+            "new_file": "testdata/plan/unexported/rewards_test.go",
+            "fixture": {
+              "type": "rewardsFixture",
+              "constructor": "newRewardsFixture",
+              "fields": [
+                {
+                  "name": "Balance",
+                  "type": "int",
+                  "position": "testdata/plan/unexported/sample_test.go:10:2"
+                }
+              ]
+            },
+            "hooks": [],
+            "helpers": [],
+            "tests": [
+              {
+                "method": {
+                  "name": "TestX",
+                  "position": "testdata/plan/unexported/sample_test.go:13:1",
+                  "reads": [
+                    "Balance"
+                  ],
+                  "writes": [
+                    "Balance"
+                  ],
+                  "calls": null
+                },
+                "name": "TestRewards_X",
+                "parallel": true
+              }
+            ],
+            "entry_points": [
+              {
+                "name": "TestRewardsSuite",
+                "package": "github.com/mchau/unsuite/testdata/plan/unexported",
+                "position": "testdata/plan/unexported/sample_test.go:14:1",
+                "subtests": null
+              }
+            ]
+          }
+        }
+      ],
+      "tests": []
+    }
+  ]
+}

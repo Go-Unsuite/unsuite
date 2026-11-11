@@ -245,3 +245,153 @@ func TestAC5_InputOrderDoesNotChangePlanJSON(t *testing.T) {
 		}
 	}
 }
+
+// checkSamplePlan compares the complete public JSON plan and verifies Build is
+// read-only for both its reports and every source file in the sample.
+func checkSamplePlan(t *testing.T, sample string) *plan.Report {
+	t.Helper()
+	d, a := input(t, sample)
+	beforeD, beforeA := encode(t, d), encode(t, a)
+	dir := filepath.Join("../../testdata/plan", sample)
+	sources, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string][]byte{}
+	for _, source := range sources {
+		b, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[source] = b
+	}
+	got := build(t, d, a)
+	expected, err := os.ReadFile(filepath.Join(dir, "expected.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wantJSON, gotJSON any
+	if err := json.Unmarshal(expected, &wantJSON); err != nil {
+		t.Fatalf("decode %s expected.json: %v", sample, err)
+	}
+	if err := json.Unmarshal(encode(t, got), &gotJSON); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotJSON, wantJSON) {
+		t.Errorf("%s plan differs from expected.json\ngot:\n%s\nwant:\n%s", sample, encode(t, got), expected)
+	}
+	if !bytes.Equal(beforeD, encode(t, d)) || !bytes.Equal(beforeA, encode(t, a)) {
+		t.Error("Build modified its inputs")
+	}
+	for source, want := range before {
+		after, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(after, want) {
+			t.Errorf("Build modified source %s", source)
+		}
+	}
+	return got
+}
+
+func TestAC1_ExistingSamplesMatchFullGoldenPlans(t *testing.T) {
+	for _, sample := range []string{"clean", "mixed", "reported", "collision"} {
+		t.Run(sample, func(t *testing.T) { checkSamplePlan(t, sample) })
+	}
+}
+
+func singleConversion(t *testing.T, got *plan.Report) *plan.Conversion {
+	t.Helper()
+	if len(got.Files) != 1 || len(got.Files[0].Suites) != 1 {
+		t.Fatalf("want one suite in one file, got %+v", got.Files)
+	}
+	s := got.Files[0].Suites[0]
+	if s.Action != plan.Convert || s.Conversion == nil {
+		t.Fatalf("want convertible suite, got %+v", s)
+	}
+	return s.Conversion
+}
+
+func TestAC2_UnexportedSuiteUsesCapitalizedGeneratedNames(t *testing.T) {
+	c := singleConversion(t, checkSamplePlan(t, "unexported"))
+	if c.Fixture.Type != "rewardsFixture" || c.Fixture.Constructor != "newRewardsFixture" {
+		t.Errorf("want rewardsFixture and newRewardsFixture, got %+v", c.Fixture)
+	}
+	if len(c.Tests) != 1 || c.Tests[0].Name != "TestRewards_X" {
+		t.Errorf("want TestRewards_X, got %+v", c.Tests)
+	}
+}
+
+func TestAC3_LifecycleHooksFollowSetupAndCleanupRegistrationOrder(t *testing.T) {
+	c := singleConversion(t, checkSamplePlan(t, "lifecycle"))
+	want := []string{"SetupSuite", "SetupTest", "BeforeTest", "TearDownSuite", "TearDownTest", "AfterTest"}
+	if len(c.Hooks) != len(want) {
+		t.Fatalf("want six lifecycle hooks, got %+v", c.Hooks)
+	}
+	for i, name := range want {
+		target := plan.FixtureConstructor
+		if i >= 3 {
+			target = plan.Cleanup
+		}
+		if h := c.Hooks[i]; h.Method.Name != name || h.Target != target {
+			t.Errorf("hook %d = %+v, want %s targeting %s", i, h, name, target)
+		}
+	}
+}
+
+func TestAC4_SubtestHookAndOrdinaryNameCollisionStayUnchanged(t *testing.T) {
+	for _, tc := range []struct{ sample, reason string }{
+		{"subtesthook", "subtest-hook"},
+		{"ordinarycollision", "collision"},
+	} {
+		t.Run(tc.sample, func(t *testing.T) {
+			got := checkSamplePlan(t, tc.sample)
+			if len(got.Files) == 0 {
+				t.Fatal("want planned files")
+			}
+			count := 0
+			for _, f := range got.Files {
+				for _, s := range f.Suites {
+					count++
+					if s.Action != plan.Unchanged || s.Conversion != nil {
+						t.Errorf("want unchanged suite without conversion, got %+v", s)
+					}
+					found := false
+					for _, r := range s.Reasons {
+						found = found || r.Code == tc.reason
+					}
+					if !found {
+						t.Errorf("want reason %q, got %+v", tc.reason, s.Reasons)
+					}
+				}
+			}
+			if count != 1 {
+				t.Errorf("want one unchanged suite, got %d", count)
+			}
+		})
+	}
+}
+
+func TestAC5_InternalAndExternalPackagesShareNewFileCollision(t *testing.T) {
+	got := checkSamplePlan(t, "packagecollision")
+	if len(got.Files) != 2 || got.Files[0].Package == got.Files[1].Package {
+		t.Fatalf("want files in distinct p and p_test packages, got %+v", got.Files)
+	}
+	for _, f := range got.Files {
+		if len(f.Suites) != 1 {
+			t.Fatalf("want one suite per package, got %+v", f)
+		}
+		s := f.Suites[0]
+		if s.Action != plan.Unchanged || s.Conversion != nil {
+			t.Errorf("shared new file must not be written: %+v", s)
+		}
+		found := false
+		for _, r := range s.Reasons {
+			found = found || r.Code == "collision"
+		}
+		if !found {
+			t.Errorf("want shared-file collision reason, got %+v", s.Reasons)
+		}
+	}
+}

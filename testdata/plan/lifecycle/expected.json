@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "package": "github.com/mchau/unsuite/testdata/plan/lifecycle",
+      "path": "testdata/plan/lifecycle/sample_test.go",
+      "suites": [
+        {
+          "name": "LifecycleSuite",
+          "position": "testdata/plan/lifecycle/sample_test.go:8:6",
+          "action": "convert",
+          "reasons": [],
+          "conversion": {
+            "new_file": "testdata/plan/lifecycle/lifecycle_test.go",
+            "fixture": {
+              "type": "lifecycleFixture",
+              "constructor": "newLifecycleFixture",
+              "fields": []
+            },
+            "hooks": [
+              {
+                "method": {
+                  "name": "SetupSuite",
+                  "position": "testdata/plan/lifecycle/sample_test.go:16:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "target": "fixture_constructor"
+              },
+              {
+                "method": {
+                  "name": "SetupTest",
+                  "position": "testdata/plan/lifecycle/sample_test.go:15:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "target": "fixture_constructor"
+              },
+              {
+                "method": {
+                  "name": "BeforeTest",
+                  "position": "testdata/plan/lifecycle/sample_test.go:13:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "target": "fixture_constructor"
+              },
+              {
+                "method": {
+                  "name": "TearDownSuite",
+                  "position": "testdata/plan/lifecycle/sample_test.go:14:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "target": "t.Cleanup"
+              },
+              {
+                "method": {
+                  "name": "TearDownTest",
+                  "position": "testdata/plan/lifecycle/sample_test.go:12:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "target": "t.Cleanup"
+              },
+              {
+                "method": {
+                  "name": "AfterTest",
+                  "position": "testdata/plan/lifecycle/sample_test.go:11:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "target": "t.Cleanup"
+              }
+            ],
+            "helpers": [],
+            "tests": [
+              {
+                "method": {
+                  "name": "TestX",
+                  "position": "testdata/plan/lifecycle/sample_test.go:17:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "name": "TestLifecycle_X",
+                "parallel": true
+              }
+            ],
+            "entry_points": [
+              {
+                "name": "TestLifecycleSuite",
+                "package": "github.com/mchau/unsuite/testdata/plan/lifecycle",
+                "position": "testdata/plan/lifecycle/sample_test.go:18:1",
+                "subtests": null
+              }
+            ]
+          }
+        }
+      ],
+      "tests": []
+    }
+  ]
+}

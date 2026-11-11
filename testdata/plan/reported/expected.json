@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "package": "github.com/mchau/unsuite/testdata/plan/reported",
+      "path": "testdata/plan/reported/sample_test.go",
+      "suites": [
+        {
+          "name": "ReportedSuite",
+          "position": "testdata/plan/reported/sample_test.go:8:6",
+          "action": "unchanged",
+          "reasons": [
+            {
+              "code": "R004",
+              "message": "TearDownSuite has no matching convertible SetupSuite and is left unchanged.",
+              "finding": {
+                "rule_id": "R004",
+                "severity": "report",
+                "suite": "ReportedSuite",
+                "test": "",
+                "position": "testdata/plan/reported/sample_test.go:8:6",
+                "reason": "TearDownSuite has no matching convertible SetupSuite and is left unchanged.",
+                "suggested_fix": "Add a directly declared SetupSuite with convertible setup and pair its resources with TearDownSuite cleanup.",
+                "rule_url": "docs/rules/R004.md"
+              }
+            }
+          ]
+        }
+      ],
+      "tests": []
+    }
+  ]
+}
