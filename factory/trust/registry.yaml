@@ -41,3 +41,8 @@ go:
     vetted_by: mchau
     vetted_at: 2026-11-11
     reason: Required by github.com/stretchr/testify (its mock package).
+  - name: github.com/dave/dst
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-11
+    reason: Comment-preserving Go syntax trees for the rewrite stage, as the project spec names.
