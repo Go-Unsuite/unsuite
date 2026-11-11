@@ -1178,3 +1178,167 @@ func TestAC5_AnalyzeSuiteRulesHaveDocumentationAndStableReports(t *testing.T) {
 		})
 	}
 }
+
+// newRuleReport uses the command's public interface, and checks that analysis
+// stays read-only and produces deterministic JSON even for blocking findings.
+func newRuleReport(t *testing.T, binary, sample string, code int) map[string]any {
+	t.Helper()
+	path := filepath.Join("../../testdata/analyze", sample)
+	before := snapshot(t, path)
+	r := analyzeFixture(t, binary, sample, true)
+	if r.code != code {
+		t.Errorf("%s exit = %d, want %d; stdout=%s stderr=%s", sample, r.code, code, r.stdout, r.stderr)
+	}
+	if again := analyzeFixture(t, binary, sample, true); again != r {
+		t.Errorf("%s analysis must be deterministic: first=%+v second=%+v", sample, r, again)
+	}
+	if !reflect.DeepEqual(before, snapshot(t, path)) {
+		t.Errorf("analysis modified %s sources", sample)
+	}
+	return publicReport(t, r)
+}
+
+func ruleSubjects(t *testing.T, report map[string]any, rule, severity string) map[string]map[string]any {
+	t.Helper()
+	found := map[string]map[string]any{}
+	for _, f := range reportObjects(t, report["findings"]) {
+		if reportString(t, f, "rule_id") != rule {
+			continue
+		}
+		if got := reportString(t, f, "severity"); got != severity {
+			t.Errorf("%s severity = %q, want %q", rule, got, severity)
+		}
+		subject := reportString(t, f, "test")
+		if suite := reportString(t, f, "suite"); suite != "" {
+			subject = suite + "." + subject
+		}
+		reportPositionString(t, f)
+		if strings.TrimSpace(reportString(t, f, "reason")) == "" {
+			t.Errorf("%s %s must explain the failure", rule, subject)
+		}
+		found[subject] = f
+	}
+	return found
+}
+
+func requireRuleSubjects(t *testing.T, found map[string]map[string]any, want ...string) {
+	t.Helper()
+	var names []string
+	for name := range found {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	sort.Strings(want)
+	if !reflect.DeepEqual(names, want) {
+		t.Errorf("rule subjects = %v, want %v", names, want)
+	}
+}
+
+func TestAC1_AnalyzeParentFixtureReportsError(t *testing.T) {
+	binary := buildUnsuite(t)
+	report := newRuleReport(t, binary, "fixturewrongt", 1)
+	found := ruleSubjects(t, report, "P008", "error")
+	requireRuleSubjects(t, found, "TestParentAssert", "TestParentRequire", "FixtureSuite.TestParentSuiteAssertion")
+	for subject, f := range found {
+		fix := strings.ToLower(reportString(t, f, "suggested_fix"))
+		if !strings.Contains(fix, "subtest") || !strings.Contains(fix, "t") || !(strings.Contains(fix, "build") || strings.Contains(fix, "creat") || strings.Contains(fix, "construct")) {
+			t.Errorf("%s fix must say to build the fixture from the subtest's t: %q", subject, fix)
+		}
+	}
+	text := analyzeFixture(t, binary, "fixturewrongt", false)
+	requireCode(t, text, 1)
+	if !strings.Contains(text.stdout, "P008") || !strings.Contains(text.stdout, "error") {
+		t.Errorf("text must report P008 as error: %s", text.stdout)
+	}
+}
+
+func TestAC2_AnalyzeChildFixtureUsesOwnT(t *testing.T) {
+	binary := buildUnsuite(t)
+	// Positive control prevents a missing P008 implementation from passing.
+	control := newRuleReport(t, binary, "fixturewrongt", 1)
+	requireRuleSubjects(t, ruleSubjects(t, control, "P008", "error"), "TestParentAssert", "TestParentRequire", "FixtureSuite.TestParentSuiteAssertion")
+	report := newRuleReport(t, binary, "fixtureownt", 0)
+	if found := ruleSubjects(t, report, "P008", "error"); len(found) != 0 {
+		t.Errorf("fixtures built from each child's own t must not trigger P008: %v", found)
+	}
+}
+
+func TestAC3_AnalyzeParallelChildrenCaptureParentResource(t *testing.T) {
+	binary := buildUnsuite(t)
+	report := newRuleReport(t, binary, "parallelshared", 1)
+	found := ruleSubjects(t, report, "P010", "blocks-parallel")
+	requireRuleSubjects(t, found, "TestParentResource", "TestParentDefer")
+	for subject, f := range found {
+		advice := strings.ToLower(reportString(t, f, "reason") + " " + reportString(t, f, "suggested_fix"))
+		if !strings.Contains(advice, "parallel") || !(strings.Contains(advice, "must not") || strings.Contains(advice, "no t.parallel") || strings.Contains(advice, "avoid") || strings.Contains(advice, "remove")) {
+			t.Errorf("%s must advise against t.Parallel in children: %q", subject, advice)
+		}
+		fix := strings.ToLower(reportString(t, f, "suggested_fix"))
+		if !strings.Contains(fix, "resource") || !(strings.Contains(fix, "child") || strings.Contains(fix, "subtest")) || !(strings.Contains(fix, "creat") || strings.Contains(fix, "build")) {
+			t.Errorf("%s must advise creating the resource per child: %q", subject, fix)
+		}
+	}
+}
+
+func TestAC4_AnalyzeSharedDatabaseWritesBlockParallel(t *testing.T) {
+	binary := buildUnsuite(t)
+	report := newRuleReport(t, binary, "dbwrite", 1)
+	found := ruleSubjects(t, report, "P011", "blocks-parallel")
+	requireRuleSubjects(t, found, "TestExec", "TestExecContext", "DatabaseSuite.TestWrite")
+	for subject, f := range found {
+		advice := strings.ToLower(reportString(t, f, "reason") + " " + reportString(t, f, "suggested_fix"))
+		if !strings.Contains(advice, "parallel") || !(strings.Contains(advice, "must not") || strings.Contains(advice, "no t.parallel") || strings.Contains(advice, "avoid") || strings.Contains(advice, "remove") || strings.Contains(advice, "do not")) {
+			t.Errorf("%s must advise against t.Parallel: %q", subject, advice)
+		}
+		fix := strings.ToLower(reportString(t, f, "suggested_fix"))
+		if !strings.Contains(fix, "transaction") || !strings.Contains(fix, "test") || !strings.Contains(fix, "go-txdb") || !strings.Contains(fix, "template") {
+			t.Errorf("%s must recommend a transaction per test (go-txdb) or template databases: %q", subject, fix)
+		}
+	}
+	for _, test := range reportObjects(t, report["tests"]) {
+		if name := reportString(t, test, "name"); name == "TestExec" || name == "TestExecContext" {
+			if reportBool(t, test, "can_run_in_parallel") {
+				t.Errorf("%s must not be eligible for t.Parallel", name)
+			}
+		}
+	}
+	s := suiteRuleSuite(t, report, "DatabaseSuite", true)
+	for _, test := range reportObjects(t, s["tests"]) {
+		if reportString(t, test, "name") == "TestWrite" && reportBool(t, test, "can_run_in_parallel") {
+			t.Error("DatabaseSuite.TestWrite must not be eligible for t.Parallel")
+		}
+	}
+}
+
+func TestAC5_AnalyzeReadOnlyDatabaseAndNewRuleDocumentation(t *testing.T) {
+	binary := buildUnsuite(t)
+	report := newRuleReport(t, binary, "dbreadonly", 0)
+	if found := ruleSubjects(t, report, "P011", "blocks-parallel"); len(found) != 0 {
+		t.Errorf("Query, QueryRow and Ping must not trigger P011: %v", found)
+	}
+	for _, tc := range []struct{ sample, rule, severity string }{
+		{"fixturewrongt", "P008", "error"},
+		{"parallelshared", "P010", "blocks-parallel"},
+		{"dbwrite", "P011", "blocks-parallel"},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			report := newRuleReport(t, binary, tc.sample, 1)
+			found := ruleSubjects(t, report, tc.rule, tc.severity)
+			if len(found) == 0 {
+				t.Errorf("expected %s findings to verify documentation links", tc.rule)
+			}
+			want := "docs/rules/" + tc.rule + ".md"
+			for _, f := range found {
+				if got := reportString(t, f, "rule_url"); got != want {
+					t.Errorf("%s rule_url = %q, want %q", tc.rule, got, want)
+				}
+			}
+			data, err := os.ReadFile(filepath.Join("../..", want))
+			if err != nil {
+				t.Errorf("missing %s documentation: %v", tc.rule, err)
+			} else if len(bytes.TrimSpace(data)) == 0 {
+				t.Errorf("%s documentation must not be empty", tc.rule)
+			}
+		})
+	}
+}

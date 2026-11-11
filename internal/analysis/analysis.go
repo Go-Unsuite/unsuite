@@ -168,6 +168,15 @@ func Analyze(discovered *model.Report) *Report {
 					return
 				}
 				seen[fn.Object] = true
+				for _, fixture := range fn.WrongTFixtures {
+					add("P008", "error", suite, test, fixture.Position, "Fixture "+fixture.Object.Name()+" uses the parent test's t inside a subtest, so failures report against the wrong test.", "Build the fixture from the subtest's own t inside the subtest.")
+				}
+				for _, resource := range fn.ParallelResources {
+					add("P010", "blocks-parallel", suite, test, resource.Position, "Parallel subtests capture parent resource "+resource.Object.Name()+"; the children must not call t.Parallel().", "Remove t.Parallel() from the children and create the resource separately for each child subtest.")
+				}
+				for _, write := range fn.SharedDBWrites {
+					add("P011", "blocks-parallel", suite, test, write.Position, "Write to shared database handle "+write.Object.Name()+" is unsafe in parallel tests.", "Do not call t.Parallel(); use one transaction per test (go-txdb) or template databases.")
+				}
 				for _, write := range fn.SharedWrites {
 					add("P001", "blocks-parallel", suite, test, write.Position, "Write to shared package variable "+write.Object.Name()+" can race with other tests.", "Move "+write.Object.Name()+" into per-test state and pass that state explicitly to helpers.")
 				}
