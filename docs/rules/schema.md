@@ -26,6 +26,14 @@ have `name`, `package`, `position`, and `subtests`. Subtests have `name`,
 `position`, and recursively nested `subtests`. Discovery collections without
 members may be null; top-level arrays and suite test arrays are always arrays.
 
+[P004](P004.md) reports writes to state initialized by `SetupSuite`, and
+[P009](P009.md) reports misspelled hooks that testify silently skipped. Both
+have severity `report` and set the affected suite's `convertible` to false;
+its tests have `can_run_in_parallel` set to false.
+[P006](P006.md) has severity `blocks-parallel` and sets only the reading test's
+`can_run_in_parallel` to false. It does not block suite conversion or change
+other tests' eligibility. Other findings can independently affect these flags.
+
 Exit status is 1 if any finding has severity `error` or `blocks-parallel`,
 0 otherwise, and 2 for a tool error. A report finding leaves the affected
 construct unchanged. Analysis never modifies source files. Static analysis can

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/types"
 	"sort"
+	"strings"
 
 	"github.com/mchau/unsuite/internal/model"
 )
@@ -72,6 +73,10 @@ func Analyze(discovered *model.Report) *Report {
 	}
 	for _, t := range discovered.Tests {
 		r.Tests = append(r.Tests, Test{Test: t, CanRunInParallel: true})
+	}
+	for _, s := range discovered.Suites {
+		currentPackage = s.Package
+		analyzeSuiteState(s, add)
 	}
 	for _, p := range discovered.Packages {
 		currentPackage = p.Path
@@ -453,4 +458,134 @@ func unsafeHook(p model.PackageFacts, fn model.FunctionFacts) bool {
 		return true
 	})
 	return unsafe
+}
+
+// analyzeSuiteState follows suite helpers once per root, including recursive
+// helpers, while retaining the method responsible for each access.
+func analyzeSuiteState(s model.Suite, add func(string, string, string, string, model.Position, string, string)) {
+	methods := map[string]model.Method{}
+	for _, group := range [][]model.Method{s.Hooks, s.Tests, s.Helpers} {
+		for _, m := range group {
+			methods[m.Name] = m
+			if intended := misspelledHook(m.Name); intended != "" {
+				add("P009", "report", s.Name, "", m.Position, m.Name+" was silently skipped by testify; the intended hook is "+intended+".", "Rename "+m.Name+" to "+intended+" before converting the suite.")
+			}
+		}
+	}
+	walk := func(root model.Method, visit func(model.Method)) {
+		seen := map[string]bool{}
+		var follow func(model.Method)
+		follow = func(m model.Method) {
+			if seen[m.Name] {
+				return
+			}
+			seen[m.Name] = true
+			visit(m)
+			for _, name := range m.Calls {
+				if callee, ok := methods[name]; ok {
+					follow(callee)
+				}
+			}
+		}
+		follow(root)
+	}
+	suiteWrites, hookWrites := map[string]bool{}, map[string]bool{}
+	for _, h := range s.Hooks {
+		walk(h, func(m model.Method) {
+			for _, field := range m.Writes {
+				hookWrites[field] = true
+				if h.Name == "SetupSuite" {
+					suiteWrites[field] = true
+				}
+			}
+		})
+	}
+	writes := map[string]map[string]bool{}
+	for _, t := range s.Tests {
+		writes[t.Name] = map[string]bool{}
+		walk(t, func(m model.Method) {
+			for _, field := range m.Writes {
+				writes[t.Name][field] = true
+			}
+		})
+	}
+	checkWrites := func(root model.Method, test string) {
+		walk(root, func(m model.Method) {
+			if m.Name == "SetupSuite" {
+				return
+			}
+			for _, field := range m.Writes {
+				if suiteWrites[field] {
+					add("P004", "report", s.Name, test, m.Position, "Write to suite field "+field+" changes shared state initialized by SetupSuite.", "Initialize "+field+" separately for each test in SetupTest, or keep the SetupSuite value read-only.")
+				}
+			}
+		})
+	}
+	for _, h := range s.Hooks {
+		if h.Name != "SetupSuite" {
+			checkWrites(h, "")
+		}
+	}
+	for _, t := range s.Tests {
+		checkWrites(t, t.Name)
+		walk(t, func(m model.Method) {
+			for _, field := range m.Reads {
+				if hookWrites[field] || writes[t.Name][field] {
+					continue
+				}
+				// Iterate tests in discovery order so the chosen writer is stable.
+				for _, other := range s.Tests {
+					if other.Name != t.Name && writes[other.Name][field] {
+						add("P006", "blocks-parallel", s.Name, t.Name, m.Position, "Read of suite field "+field+" depends on side effects of "+other.Name+" and therefore on test execution order.", "Initialize "+field+" in a setup hook or in this test instead of relying on another test.")
+						break
+					}
+				}
+			}
+		})
+	}
+}
+
+func misspelledHook(name string) string {
+	if hook(name) {
+		return ""
+	}
+	hooks := []string{"SetupSuite", "TearDownSuite", "SetupTest", "TearDownTest", "BeforeTest", "AfterTest", "SetupSubTest", "TearDownSubTest"}
+	for _, intended := range hooks {
+		if strings.EqualFold(name, intended) {
+			return intended
+		}
+	}
+	for _, intended := range hooks {
+		if oneLetterSlip(name, intended) {
+			return intended
+		}
+	}
+	return ""
+}
+
+func oneLetterSlip(a, b string) bool {
+	x, y := []rune(a), []rune(b)
+	if len(x) > len(y) {
+		x, y = y, x
+	}
+	if len(y)-len(x) > 1 {
+		return false
+	}
+	i, j, edits := 0, 0, 0
+	for i < len(x) && j < len(y) {
+		if x[i] == y[j] {
+			i++
+			j++
+			continue
+		}
+		edits++
+		if edits > 1 {
+			return false
+		}
+		if len(x) == len(y) {
+			i++
+		}
+		j++
+	}
+	return edits+len(y)-j+len(x)-i == 1
 }

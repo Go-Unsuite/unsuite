@@ -990,3 +990,191 @@ func TestAC4_AnalyzeExitCodesInBothFormats(t *testing.T) {
 		}
 	}
 }
+
+// suiteRuleFindings checks the public finding contract and retains only this rule.
+func suiteRuleFindings(t *testing.T, report map[string]any, rule, severity, suite string) []map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, f := range reportObjects(t, report["findings"]) {
+		if reportString(t, f, "rule_id") != rule {
+			continue
+		}
+		found = append(found, f)
+		if reportString(t, f, "severity") != severity || reportString(t, f, "suite") != suite {
+			t.Errorf("%s finding must have severity %s and suite %s: %v", rule, severity, suite, f)
+		}
+		reportPositionString(t, f)
+		for _, key := range []string{"reason", "suggested_fix"} {
+			if strings.TrimSpace(reportString(t, f, key)) == "" {
+				t.Errorf("%s has empty %s", rule, key)
+			}
+		}
+		if got := reportString(t, f, "rule_url"); got != "docs/rules/"+rule+".md" {
+			t.Errorf("%s rule_url = %q", rule, got)
+		}
+	}
+	return found
+}
+
+func suiteRuleSuite(t *testing.T, report map[string]any, name string, convertible bool) map[string]any {
+	t.Helper()
+	for _, s := range reportObjects(t, report["suites"]) {
+		if reportString(t, s, "name") == name {
+			if got := reportBool(t, s, "convertible"); got != convertible {
+				t.Errorf("%s convertible = %v, want %v", name, got, convertible)
+			}
+			return s
+		}
+	}
+	t.Fatalf("missing suite %s in %v", name, report)
+	return nil
+}
+
+func TestAC1_AnalyzeSetupSuiteDirectAndHelperWrites(t *testing.T) {
+	binary := buildUnsuite(t)
+	r := analyzeFixture(t, binary, "setupwrite", true)
+	requireCode(t, r, 0)
+	report := publicReport(t, r)
+	suiteRuleSuite(t, report, "SetupWriteSuite", false)
+	findings := suiteRuleFindings(t, report, "P004", "report", "SetupWriteSuite")
+	counts := map[string]int{}
+	for _, f := range findings {
+		counts[reportString(t, f, "test")]++
+	}
+	if !reflect.DeepEqual(counts, map[string]int{"TestDirect": 1, "TestHelper": 1}) {
+		t.Errorf("want one direct-write and one helper-write P004, got %v", counts)
+	}
+}
+
+func TestAC2_AnalyzeReadOnlySetupSuiteStateRemainsConvertible(t *testing.T) {
+	binary := buildUnsuite(t)
+	// Positive control: absence of all P004 analysis must not satisfy this test.
+	// Comparing the two samples proves the rule distinguishes writes from reads.
+	write := analyzeFixture(t, binary, "setupwrite", true)
+	requireCode(t, write, 0)
+	writeReport := publicReport(t, write)
+	if got := len(suiteRuleFindings(t, writeReport, "P004", "report", "SetupWriteSuite")); got != 2 {
+		t.Errorf("write control must produce two P004 findings; got %d", got)
+	}
+	suiteRuleSuite(t, writeReport, "SetupWriteSuite", false)
+	read := analyzeFixture(t, binary, "setupread", true)
+	requireCode(t, read, 0)
+	readReport := publicReport(t, read)
+	if got := suiteRuleFindings(t, readReport, "P004", "report", "SetupReadSuite"); len(got) != 0 {
+		t.Errorf("read-only setup state produced P004: %v", got)
+	}
+	suiteRuleSuite(t, readReport, "SetupReadSuite", true)
+}
+
+func TestAC3_AnalyzeSideEffectBlocksOnlyReadingTest(t *testing.T) {
+	binary := buildUnsuite(t)
+	r := analyzeFixture(t, binary, "sideeffect", true)
+	// Decode even when the exit code is wrong to expose missing rule assertions.
+	if r.code != 1 {
+		t.Errorf("P006 exit = %d, want 1; stderr=%s", r.code, r.stderr)
+	}
+	report := publicReport(t, r)
+	s := suiteRuleSuite(t, report, "SideEffectSuite", true)
+	findings := suiteRuleFindings(t, report, "P006", "blocks-parallel", "SideEffectSuite")
+	if len(findings) != 1 {
+		t.Errorf("want only TestSecond P006, got %v", findings)
+	} else if got := reportString(t, findings[0], "test"); got != "TestSecond" {
+		t.Errorf("P006 test = %s, want TestSecond", got)
+	}
+	got := map[string]bool{}
+	for _, m := range reportObjects(t, s["tests"]) {
+		got[reportString(t, m, "name")] = reportBool(t, m, "can_run_in_parallel")
+	}
+	want := map[string]bool{"TestFirst": true, "TestSecond": false, "TestIndependent": true, "TestSetupRead": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parallel eligibility = %v, want %v", got, want)
+	}
+}
+
+func TestAC4_AnalyzeMisspelledHooksWereSilentlySkipped(t *testing.T) {
+	binary := buildUnsuite(t)
+	r := analyzeFixture(t, binary, "hookspelling", true)
+	requireCode(t, r, 0)
+	report := publicReport(t, r)
+	suiteRuleSuite(t, report, "HookSpellingSuite", false)
+	findings := suiteRuleFindings(t, report, "P009", "report", "HookSpellingSuite")
+	// Positions identify the offending declaration without requiring a helper
+	// method to be represented as a test in the finding's subject.
+	source, err := os.ReadFile("../../testdata/analyze/hookspelling/sample_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(source), "\n")
+	want := map[string]string{"SetUpTest": "SetupTest", "TeardownTest": "TearDownTest", "Setuptest": "SetupTest", "SetupTst": "SetupTest", "SetupTestx": "SetupTest", "SetupTesx": "SetupTest"}
+	counts := map[string]int{}
+	for _, f := range findings {
+		pos := reportPositionString(t, f)
+		name := ""
+		if pos.Line <= len(lines) {
+			for candidate := range want {
+				if strings.Contains(lines[pos.Line-1], ") "+candidate+"(") {
+					name = candidate
+				}
+			}
+		}
+		if name == "" {
+			t.Errorf("unexpected P009 on exact hook or unrelated method: %v", f)
+			continue
+		}
+		counts[name]++
+		reason := reportString(t, f, "reason")
+		lower := strings.ToLower(reason)
+		if !strings.Contains(lower, "silently skipped") || !strings.Contains(lower, "testify") || !strings.Contains(reason, want[name]) {
+			t.Errorf("P009 reason must explain silently skipped testify hook %s: %q", want[name], reason)
+		}
+	}
+	for name := range want {
+		if counts[name] != 1 {
+			t.Errorf("%s P009 count = %d, want 1", name, counts[name])
+		}
+	}
+	if len(findings) != len(want) {
+		t.Errorf("P009 count = %d, want %d", len(findings), len(want))
+	}
+}
+
+func TestAC5_AnalyzeSuiteRulesHaveDocumentationAndStableReports(t *testing.T) {
+	binary := buildUnsuite(t)
+	for _, rule := range []string{"P004", "P006", "P009"} {
+		data, err := os.ReadFile(filepath.Join("../../docs/rules", rule+".md"))
+		if err != nil {
+			t.Errorf("missing %s documentation: %v", rule, err)
+		} else if len(bytes.TrimSpace(data)) == 0 {
+			t.Errorf("%s documentation is empty", rule)
+		}
+	}
+	// Existing sample behavior remains covered by the earlier acceptance tests.
+	for _, tc := range []struct {
+		sample string
+		code   int
+	}{
+		{"clean", 0}, {"mixed", 1}, {"mock", 0}, {"teardown", 0}, {"custombase", 0}, {"indirecthook", 0}, {"hookargument", 0},
+		{"setupwrite", 0}, {"setupread", 0}, {"sideeffect", 1}, {"hookspelling", 0},
+	} {
+		t.Run(tc.sample, func(t *testing.T) {
+			root := filepath.Join("../../testdata/analyze", tc.sample)
+			before := snapshot(t, root)
+			for _, jsonOutput := range []bool{true, false} {
+				first := analyzeFixture(t, binary, tc.sample, jsonOutput)
+				if first.code != tc.code {
+					t.Errorf("exit = %d, want %d; stderr=%s", first.code, tc.code, first.stderr)
+				}
+				second := analyzeFixture(t, binary, tc.sample, jsonOutput)
+				if first != second {
+					t.Error("repeated analysis must be byte-identical")
+				}
+				if jsonOutput {
+					publicReport(t, first)
+				}
+			}
+			if !reflect.DeepEqual(before, snapshot(t, root)) {
+				t.Error("analysis modified sample files")
+			}
+		})
+	}
+}
