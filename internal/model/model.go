@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -22,11 +23,36 @@ type Position struct {
 	Column int    `json:"column"`
 }
 
+// String returns the source location used by analysis diagnostics.
+func (p Position) String() string {
+	return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.Column)
+}
+
+// MarshalJSON encodes all source locations consistently as file:line:column.
+func (p Position) MarshalJSON() ([]byte, error) { return json.Marshal(p.String()) }
+
 // Report describes discovered suites and ordinary tests.
 // All slices are sorted deterministically, including field and method references.
 type Report struct {
-	Suites []Suite `json:"suites"`
-	Tests  []Test  `json:"tests"`
+	Schema   int       `json:"schema"`
+	Findings []Finding `json:"findings"`
+	// Packages exposes typed source facts without changing discovery membership.
+	Packages []PackageFacts `json:"-"`
+	Suites   []Suite        `json:"suites"`
+	Tests    []Test         `json:"tests"`
+}
+
+// Finding is a diagnostic in schema 1 of the analyze report. Changes to its
+// serialized shape require a schema version bump.
+type Finding struct {
+	RuleID       string   `json:"rule_id"`
+	Severity     string   `json:"severity"`
+	Suite        string   `json:"suite"`
+	Test         string   `json:"test"`
+	Position     Position `json:"position"`
+	Reason       string   `json:"reason"`
+	SuggestedFix string   `json:"suggested_fix"`
+	RuleURL      string   `json:"rule_url"`
 }
 
 // Suite describes a type directly embedding testify's suite.Suite.
@@ -87,7 +113,7 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 	if err != nil {
 		return nil, fmt.Errorf("discover suites: resolve directory: %w", err)
 	}
-	report := &Report{Suites: []Suite{}, Tests: []Test{}}
+	report := &Report{Schema: 1, Findings: []Finding{}, Suites: []Suite{}, Tests: []Test{}}
 	seenTests := map[string]bool{}
 	allSuites := map[string]*Suite{}
 	type pendingTest struct {
@@ -128,6 +154,7 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 			v := p.Fset.Position(at)
 			return Position{File: positions[v.Filename], Line: v.Line, Column: v.Column}
 		}
+		report.Packages = append(report.Packages, describePackage(p, pos))
 		suites := map[*types.Named]*Suite{}
 		var functions []*ast.FuncDecl
 		for _, file := range p.Syntax {

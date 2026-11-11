@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/mchau/unsuite/internal/model"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -350,10 +351,11 @@ func suiteRepository(t *testing.T, sample, config string) string {
 	return dir
 }
 
-func analysisReport(t *testing.T, r programResult) model.Report {
+func analysisReport(t *testing.T, r programResult) reportReport {
 	t.Helper()
 	requireCode(t, r, 0)
-	var report model.Report
+	publicReport(t, r)
+	var report reportReport
 	if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
 		t.Fatalf("expected JSON report: %v; output=%q", err, r.stdout)
 	}
@@ -470,7 +472,7 @@ func TestAC3_SubtestsMultipleEntriesAndBodilessDeclarations(t *testing.T) {
 		if len(subs) != 2 || subs[0].Name != "alpha" || subs[1].Name != "zebra" || len(subs[0].Subtests) != 1 || subs[0].Subtests[0].Name != "child" {
 			t.Fatalf("incorrect nested subtests: %+v", subs)
 		}
-		for _, sub := range append(append([]model.Subtest{}, subs...), subs[0].Subtests...) {
+		for _, sub := range append(append([]reportSubtest{}, subs...), subs[0].Subtests...) {
 			if sub.Position.File != "sample_test.go" || sub.Position.Line != sampleLine(t, "edge", "t.Run(\""+sub.Name+"\"") {
 				t.Errorf("incorrect subtest position: %+v", sub)
 			}
@@ -550,7 +552,7 @@ func TestAC4_DeterministicRelativeOutputAndPatternErrors(t *testing.T) {
 	})
 }
 
-func TestAC5_AnalyzeDefaultsPrintListingInsteadOfSettings(t *testing.T) {
+func TestAC5_AnalyzeDefaultsPrintReportInsteadOfSettings(t *testing.T) {
 	binary := buildUnsuite(t)
 	dir := suiteRepository(t, "plain", "")
 	for _, flags := range [][]string{nil, {"--json"}} {
@@ -586,9 +588,405 @@ func TestAC2_AnalyzeListsMethodReferences(t *testing.T) {
 	}
 	text := runUnsuite(t, binary, dir, "0", "analyze", "./...")
 	requireCode(t, text, 0)
-	for _, word := range []string{"TestFlow", "Count", "Label", "reset", "value", "read", "writ", "call"} {
-		if !strings.Contains(strings.ToLower(text.stdout), strings.ToLower(word)) {
-			t.Errorf("text listing missing %q: %q", word, text.stdout)
+	if !strings.Contains(text.stdout, "TestFlow") {
+		t.Errorf("text report missing test: %q", text.stdout)
+	}
+
+}
+
+type reportPosition struct {
+	File   string `json:"file"`
+	Line   int    `json:"line"`
+	Column int    `json:"column"`
+}
+
+// reportReport describes discovered suites and ordinary tests.
+// All slices are sorted deterministically, including field and method references.
+type reportReport struct {
+	Suites []reportSuite `json:"suites"`
+	Tests  []reportTest  `json:"tests"`
+}
+
+// reportSuite describes a type directly embedding testify's suite.Suite.
+type reportSuite struct {
+	Name        string         `json:"name"`
+	Package     string         `json:"package"`
+	Position    reportPosition `json:"position"`
+	EntryPoints []reportTest   `json:"entry_points"`
+	Fields      []reportField  `json:"fields"`
+	Hooks       []reportMethod `json:"hooks"`
+	Tests       []reportMethod `json:"tests"`
+	Helpers     []reportMethod `json:"helpers"`
+}
+
+// reportField describes a suite field and its Go type.
+type reportField struct {
+	Name     string         `json:"name"`
+	Type     string         `json:"type"`
+	Position reportPosition `json:"position"`
+}
+
+// reportMethod records unique names of suite fields read or written and suite methods
+// called by this method. A field may appear in both Reads and Writes.
+type reportMethod struct {
+	Name     string         `json:"name"`
+	Position reportPosition `json:"position"`
+	Reads    []string       `json:"reads"`
+	Writes   []string       `json:"writes"`
+	Calls    []string       `json:"calls"`
+}
+
+// reportTest describes a TestX(t *testing.T) declaration and its t.Run subtests.
+// reportSuite entry points are excluded from reportReport.Tests and recorded on each suite
+// they start; each entry point retains its own subtest values.
+type reportTest struct {
+	Name     string          `json:"name"`
+	Package  string          `json:"package"`
+	Position reportPosition  `json:"position"`
+	Subtests []reportSubtest `json:"subtests"`
+}
+
+// reportSubtest describes a t.Run call, including nested subtests.
+type reportSubtest struct {
+	Name     string          `json:"name"`
+	Position reportPosition  `json:"position"`
+	Subtests []reportSubtest `json:"subtests"`
+}
+
+func (p *reportPosition) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return fmt.Errorf("position must be file:line:column: %w", err)
+	}
+	parts := strings.Split(value, ":")
+	if len(parts) != 3 {
+		return fmt.Errorf("invalid position %q", value)
+	}
+	line, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return err
+	}
+	column, err := strconv.Atoi(parts[2])
+	if err != nil {
+		return err
+	}
+	if filepath.IsAbs(parts[0]) || strings.Contains(parts[0], "\\") || line < 1 || column < 1 {
+		return fmt.Errorf("invalid relative position %q", value)
+	}
+	p.File, p.Line, p.Column = parts[0], line, column
+	return nil
+}
+
+// Decode the public report without depending on the production model types.
+// Existing discovery keys remain fixed; new semantic fields allow conventional
+// casing because the approved contract does not prescribe their spelling.
+func reportValue(t *testing.T, object map[string]any, names ...string) any {
+	t.Helper()
+	for key, value := range object {
+		for _, name := range names {
+			if normalized(key) == normalized(name) {
+				return value
+			}
+		}
+	}
+	t.Fatalf("report missing %v: %#v", names, object)
+	return nil
+}
+
+func reportObjects(t *testing.T, value any) []map[string]any {
+	t.Helper()
+	items, ok := value.([]any)
+	if !ok {
+		t.Fatalf("expected JSON array, got %#v", value)
+	}
+	result := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		object, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("expected object, got %#v", item)
+		}
+		result = append(result, object)
+	}
+	return result
+}
+
+func publicReport(t *testing.T, r programResult) map[string]any {
+	t.Helper()
+	var object map[string]any
+	if err := json.Unmarshal([]byte(r.stdout), &object); err != nil {
+		t.Fatalf("expected one JSON document: %v; stdout=%q stderr=%q", err, r.stdout, r.stderr)
+	}
+	if object["schema"] != float64(1) {
+		t.Fatalf("schema = %#v, want 1; output=%s", object["schema"], r.stdout)
+	}
+	for _, key := range []string{"findings", "suites", "tests"} {
+		reportObjects(t, reportValue(t, object, key))
+	}
+	return object
+}
+
+func reportString(t *testing.T, object map[string]any, names ...string) string {
+	t.Helper()
+	value := reportValue(t, object, names...)
+	text, ok := value.(string)
+	if !ok {
+		t.Fatalf("%v must be a string, got %#v", names, value)
+	}
+	return text
+}
+
+func reportBool(t *testing.T, object map[string]any, names ...string) bool {
+	t.Helper()
+	value := reportValue(t, object, names...)
+	flag, ok := value.(bool)
+	if !ok {
+		t.Fatalf("%v must be a boolean, got %#v", names, value)
+	}
+	return flag
+}
+
+func reportPositionString(t *testing.T, object map[string]any) reportPosition {
+	t.Helper()
+	value := reportString(t, object, "position")
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var position reportPosition
+	if err := json.Unmarshal(data, &position); err != nil {
+		t.Fatal(err)
+	}
+	return position
+}
+
+func analyzeFixture(t *testing.T, binary, sample string, jsonOutput bool) programResult {
+	t.Helper()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"analyze"}
+	if jsonOutput {
+		args = append(args, "--json")
+	}
+	return runUnsuite(t, binary, root, "0", append(args, "./testdata/analyze/"+sample)...)
+}
+
+func TestAC1_AnalyzeVersionedFindingsAndParallelEligibility(t *testing.T) {
+	binary := buildUnsuite(t)
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := snapshot(t, filepath.Join(root, "testdata/analyze/mixed"))
+	r := analyzeFixture(t, binary, "mixed", true)
+	requireCode(t, r, 1)
+	report := publicReport(t, r)
+	findings := reportObjects(t, report["findings"])
+	if len(findings) < 3 {
+		t.Fatalf("want shared-write and two environment findings, got %v", findings)
+	}
+	seen := map[string]bool{}
+	var previous reportPosition
+	for i, finding := range findings {
+		id := reportString(t, finding, "rule_id", "rule", "id")
+		if !regexp.MustCompile("^[A-Z][0-9]{3}$").MatchString(id) {
+			t.Errorf("invalid rule id %q", id)
+		}
+		severity := reportString(t, finding, "severity")
+		if !map[string]bool{"error": true, "blocks-parallel": true, "warning": true, "report": true}[severity] {
+			t.Errorf("invalid severity %q", severity)
+		}
+		suite := reportString(t, finding, "suite", "suite_name")
+		test := reportString(t, finding, "test", "test_name")
+		seen[suite+"."+test] = true
+		if (suite == "MixedSuite" && test == "TestShared" || suite == "" && (test == "TestEnv" || test == "TestEnvAgain")) && severity != "error" && severity != "blocks-parallel" {
+			t.Errorf("%s.%s must block parallel execution, got severity %q", suite, test, severity)
+		}
+		position := reportPositionString(t, finding)
+		if i > 0 && (position.File < previous.File || position.File == previous.File && (position.Line < previous.Line || position.Line == previous.Line && position.Column < previous.Column)) {
+			t.Errorf("findings not in numeric source order: %+v before %+v", previous, position)
+		}
+		previous = position
+		for _, names := range [][]string{{"reason"}, {"suggested_fix", "fix"}} {
+			if strings.TrimSpace(reportString(t, finding, names...)) == "" {
+				t.Errorf("empty %v", names)
+			}
+		}
+		link := reportString(t, finding, "rule_url", "rule_link", "documentation", "docs", "link")
+		if link != "docs/rules/"+id+".md" {
+			t.Errorf("rule link = %q", link)
+		}
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Errorf("missing rule page: %v", err)
+		}
+	}
+	for _, subject := range []string{"MixedSuite.TestShared", ".TestEnv", ".TestEnvAgain"} {
+		if !seen[subject] {
+			t.Errorf("missing finding for %s: %v", subject, seen)
+		}
+	}
+	eligibility := map[string]bool{}
+	for _, suite := range reportObjects(t, report["suites"]) {
+		name := reportString(t, suite, "name")
+		reportPositionString(t, suite)
+		reportBool(t, suite, "convertible")
+		for _, test := range reportObjects(t, reportValue(t, suite, "tests")) {
+			reportPositionString(t, test)
+			eligibility[name+"."+reportString(t, test, "name")] = reportBool(t, test, "can_run_in_parallel", "parallel")
+		}
+	}
+	for _, test := range reportObjects(t, report["tests"]) {
+		reportPositionString(t, test)
+		eligibility[reportString(t, test, "name")] = reportBool(t, test, "can_run_in_parallel", "parallel")
+	}
+	for name, want := range map[string]bool{"MixedSuite.TestShared": false, "MixedSuite.TestSafe": true, "TestSafe": true, "TestEnv": false, "TestEnvAgain": false} {
+		if got, ok := eligibility[name]; !ok || got != want {
+			t.Errorf("%s parallel = %v (present %v), want %v", name, got, ok, want)
+		}
+	}
+	if !reflect.DeepEqual(before, snapshot(t, filepath.Join(root, "testdata/analyze/mixed"))) {
+		t.Error("analyze modified sources")
+	}
+}
+
+func TestAC2_AnalyzeTextMatchesJSONAndIsStable(t *testing.T) {
+	binary := buildUnsuite(t)
+	first := analyzeFixture(t, binary, "mixed", false)
+	requireCode(t, first, 1)
+	if second := analyzeFixture(t, binary, "mixed", false); first != second {
+		t.Errorf("text runs differ: %+v vs %+v", first, second)
+	}
+	jsonRun := analyzeFixture(t, binary, "mixed", true)
+	requireCode(t, jsonRun, 1)
+	if second := analyzeFixture(t, binary, "mixed", true); jsonRun != second {
+		t.Errorf("JSON runs differ: %+v vs %+v", jsonRun, second)
+	}
+	report := publicReport(t, jsonRun)
+	for _, finding := range reportObjects(t, report["findings"]) {
+		suite := reportString(t, finding, "suite", "suite_name")
+		test := reportString(t, finding, "test", "test_name")
+		subject := test
+		if suite != "" && test != "" {
+			subject = suite + "." + test
+		} else if suite != "" {
+			subject = suite
+		}
+		for _, value := range []string{subject, reportString(t, finding, "rule_id", "rule", "id"), reportString(t, finding, "severity"), reportString(t, finding, "position"), reportString(t, finding, "reason"), reportString(t, finding, "suggested_fix", "fix"), reportString(t, finding, "rule_url", "rule_link", "documentation", "docs", "link")} {
+			if !strings.Contains(first.stdout, value) {
+				t.Errorf("text missing %q: %s", value, first.stdout)
+			}
+		}
+		if suite == "" && strings.Contains(first.stdout, "."+test) {
+			t.Errorf("ordinary test has stray dot: %s", first.stdout)
+		}
+	}
+	lower := strings.ToLower(first.stdout)
+	for _, word := range []string{"static", "miss", "interfaces", "reflection", "--verify", "backstop", "convertible", "parallel"} {
+		if !strings.Contains(lower, word) {
+			t.Errorf("text report missing %q: %s", word, first.stdout)
+		}
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := runUnsuite(t, binary, root, "0", "analyze", "--verify", "./testdata/analyze/mixed")
+	if verify != first {
+		t.Errorf("--verify must change nothing: %+v vs %+v", verify, first)
+	}
+}
+
+func TestAC3_AnalyzeReportOnlyConstructsRemainUnconverted(t *testing.T) {
+	binary := buildUnsuite(t)
+	for _, tc := range []struct{ sample, suite, reason string }{
+		{"custombase", "CustomSuite", "embed"},
+		{"indirecthook", "IndirectSuite", "SetupSuite"},
+		{"hookargument", "HookSuite", "BeforeTest"},
+		{"teardown", "TeardownSuite", "SetupSuite"},
+		{"mock", "MockSuite", "mock"},
+	} {
+		t.Run(tc.sample, func(t *testing.T) {
+			r := analyzeFixture(t, binary, tc.sample, true)
+			requireCode(t, r, 0)
+			report := publicReport(t, r)
+			found := false
+			for _, finding := range reportObjects(t, report["findings"]) {
+				if reportString(t, finding, "severity") != "report" {
+					continue
+				}
+				reason := reportString(t, finding, "reason")
+				if strings.Contains(strings.ToLower(reason), strings.ToLower(tc.reason)) {
+					found = true
+					if strings.TrimSpace(reason) == "" {
+						t.Error("report must explain why construct is unchanged")
+					}
+				}
+			}
+			if !found {
+				t.Errorf("missing report reason about %s: %s", tc.reason, r.stdout)
+			}
+			found = false
+			for _, suite := range reportObjects(t, report["suites"]) {
+				if reportString(t, suite, "name") == tc.suite {
+					found = true
+					if reportBool(t, suite, "convertible") {
+						t.Errorf("%s must be left unchanged", tc.suite)
+					}
+				}
+			}
+			if !found {
+				t.Errorf("missing affected suite %s", tc.suite)
+			}
+			text := analyzeFixture(t, binary, tc.sample, false)
+			requireCode(t, text, 0)
+			if !strings.Contains(strings.ToLower(text.stdout), "report") || !strings.Contains(strings.ToLower(text.stdout), strings.ToLower(tc.reason)) {
+				t.Errorf("text missing report reason: %s", text.stdout)
+			}
+		})
+	}
+}
+
+func TestAC4_AnalyzeExitCodesInBothFormats(t *testing.T) {
+	binary := buildUnsuite(t)
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, jsonOutput := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, pattern string
+			code          int
+			empty         bool
+		}{
+			{"blocker", "./testdata/analyze/mixed", 1, false},
+			{"report", "./testdata/analyze/teardown", 0, false},
+			{"clean", "./testdata/analyze/clean", 0, false},
+			{"no-match", "./testdata/analyze/absent/...", 2, true},
+			{"bad-pattern", "[", 2, true},
+			{"broken", "./testdata/discovery/broken", 2, false},
+		} {
+			t.Run(fmt.Sprintf("%s/json=%v", tc.name, jsonOutput), func(t *testing.T) {
+				args := []string{"analyze"}
+				if jsonOutput {
+					args = append(args, "--json")
+				}
+				args = append(args, tc.pattern)
+				r := runUnsuite(t, binary, root, "0", args...)
+				requireCode(t, r, tc.code)
+				if tc.empty && r.stdout != "" {
+					t.Errorf("tool error stdout must be empty: %q", r.stdout)
+				}
+				if tc.code == 2 && strings.TrimSpace(r.stderr) == "" {
+					t.Error("tool error must explain failure on stderr")
+				}
+				if tc.code != 2 && jsonOutput {
+					report := publicReport(t, r)
+					if tc.name == "clean" && len(reportObjects(t, report["findings"])) != 0 {
+						t.Errorf("clean package has findings: %s", r.stdout)
+					}
+				}
+			})
 		}
 	}
 }

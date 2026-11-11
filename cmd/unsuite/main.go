@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mchau/unsuite/internal/analysis"
 	"github.com/mchau/unsuite/internal/load"
 	"github.com/mchau/unsuite/internal/model"
 )
@@ -32,6 +33,8 @@ type options struct {
 
 const usage = "Usage: unsuite <analyze|migrate> [settings]\n"
 
+var errBlockers = errors.New("analysis has blockers")
+
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
@@ -44,6 +47,9 @@ func run(args []string) int {
 		return 2
 	}
 	if err := execute(args); err != nil {
+		if errors.Is(err, errBlockers) {
+			return 1
+		}
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
@@ -133,10 +139,19 @@ func execute(args []string) error {
 		if err != nil {
 			return err
 		}
+		result := analysis.Analyze(report)
 		if o.JSON {
-			return json.NewEncoder(os.Stdout).Encode(report)
+			err = json.NewEncoder(os.Stdout).Encode(result)
+		} else {
+			err = printReport(result)
 		}
-		return printReport(report)
+		if err != nil {
+			return err
+		}
+		if result.HasBlockers() {
+			return errBlockers
+		}
+		return nil
 	}
 	if o.JSON {
 		return json.NewEncoder(os.Stdout).Encode(o)
@@ -145,7 +160,7 @@ func execute(args []string) error {
 	return err
 }
 
-func printReport(report *model.Report) error {
+func printReport(report *analysis.Report) error {
 	var out strings.Builder
 	position := func(p model.Position) string {
 		return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.Column)
@@ -162,7 +177,7 @@ func printReport(report *model.Report) error {
 		subtests(t.Subtests, indent+"  ")
 	}
 	for _, suite := range report.Suites {
-		fmt.Fprintf(&out, "suite %s (%s)\n", suite.Name, position(suite.Position))
+		fmt.Fprintf(&out, "suite %s (%s) convertible=%t\n", suite.Name, position(suite.Position), suite.Convertible)
 		for _, entry := range suite.EntryPoints {
 			test(entry, "  entry point ")
 		}
@@ -172,15 +187,30 @@ func printReport(report *model.Report) error {
 		for _, group := range []struct {
 			name    string
 			methods []model.Method
-		}{{"hook", suite.Hooks}, {"test", suite.Tests}, {"helper", suite.Helpers}} {
+		}{{"hook", suite.Hooks}, {"helper", suite.Helpers}} {
 			for _, method := range group.methods {
 				fmt.Fprintf(&out, "  %s %s (%s) reads=%v writes=%v calls=%v\n", group.name, method.Name, position(method.Position), method.Reads, method.Writes, method.Calls)
 			}
 		}
+		for _, method := range suite.Tests {
+			fmt.Fprintf(&out, "  test %s.%s (%s) parallel=%t reads=%v writes=%v calls=%v\n", suite.Name, method.Name, position(method.Position), method.CanRunInParallel, method.Reads, method.Writes, method.Calls)
+		}
 	}
 	for _, ordinary := range report.Tests {
-		test(ordinary, "")
+		test(ordinary.Test, "")
+		fmt.Fprintf(&out, "  parallel=%t\n", ordinary.CanRunInParallel)
 	}
+	for _, finding := range report.Findings {
+		subject := finding.Suite
+		if finding.Test != "" {
+			if subject != "" {
+				subject += "."
+			}
+			subject += finding.Test
+		}
+		fmt.Fprintf(&out, "%s %s %s (%s): %s\n  Suggested fix: %s\n  Rule: %s\n", finding.RuleID, finding.Severity, subject, finding.Position, finding.Reason, finding.SuggestedFix, finding.RuleURL)
+	}
+	out.WriteString("Static analysis can miss problems hidden behind interfaces and reflection; --verify is the backstop.\n")
 	_, err := fmt.Fprint(os.Stdout, out.String())
 	return err
 }
