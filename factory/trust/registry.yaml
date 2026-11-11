@@ -21,3 +21,18 @@ go:
     vetted_by: mchau
     vetted_at: 2026-11-10
     reason: Required by golang.org/x/tools.
+  - name: github.com/davecgh/go-spew
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-10
+    reason: Required by github.com/stretchr/testify.
+  - name: github.com/pmezard/go-difflib
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-10
+    reason: Required by github.com/stretchr/testify.
+  - name: gopkg.in/yaml.v3
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-10
+    reason: Required by github.com/stretchr/testify.
