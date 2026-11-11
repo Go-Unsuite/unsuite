@@ -1,0 +1,383 @@
+package plan
+
+import (
+	"encoding/json"
+	"errors"
+	"path"
+	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/mchau/unsuite/internal/analysis"
+	"github.com/mchau/unsuite/internal/model"
+)
+
+// SchemaVersion identifies the rewrite plan JSON schema.
+const SchemaVersion = 1
+
+// Report describes source changes without modifying source files.
+// Files and their contents are ordered deterministically by Build.
+type Report struct {
+	Schema int    `json:"schema"`
+	Files  []File `json:"files"`
+}
+
+// File groups plans by original source file and package. Unlisted declarations
+// stay in place; converting a suite moves only that suite's declarations.
+type File struct {
+	Package string  `json:"package"`
+	Path    string  `json:"path"`
+	Suites  []Suite `json:"suites"`
+	Tests   []Test  `json:"tests"`
+}
+
+// Suite describes either a conversion or an unchanged suite with reasons.
+// Conversion is nil for unchanged suites, including naming collisions.
+type Suite struct {
+	Name       string         `json:"name"`
+	Position   model.Position `json:"position"`
+	Action     Action         `json:"action"`
+	Reasons    []Reason       `json:"reasons"`
+	Conversion *Conversion    `json:"conversion,omitempty"`
+}
+
+// Action identifies the disposition of a suite.
+type Action string
+
+const (
+	Convert   Action = "convert"
+	Unchanged Action = "unchanged"
+)
+
+// Reason retains an analysis finding or describes a planning collision.
+// Finding is nil for reasons originating in planning.
+type Reason struct {
+	Code    string         `json:"code"`
+	Message string         `json:"message"`
+	Finding *model.Finding `json:"finding,omitempty"`
+}
+
+// Conversion describes declarations moved into a suite's new test file.
+// NewFile is relative to the same root as model.Position.File.
+// EntryPoints identifies suite runners to remove from their original files.
+type Conversion struct {
+	NewFile         string         `json:"new_file"`
+	RewriteOriginal bool           `json:"rewrite_original,omitempty"`
+	Fixture         Fixture        `json:"fixture"`
+	Hooks           []Hook         `json:"hooks"`
+	Helpers         []model.Method `json:"helpers"`
+	Tests           []SuiteTest    `json:"tests"`
+	EntryPoints     []model.Test   `json:"entry_points"`
+}
+
+// Fixture describes per-test state and its constructor. Fields excludes the
+// embedded testify suite.Suite; Helpers become methods on this fixture.
+type Fixture struct {
+	Type        string        `json:"type"`
+	Constructor string        `json:"constructor"`
+	Fields      []model.Field `json:"fields"`
+}
+
+// Hook maps an original lifecycle method to its destination in the new tests.
+type Hook struct {
+	Method model.Method `json:"method"`
+	Target HookTarget   `json:"target"`
+}
+
+// HookTarget names the lifecycle destination of a hook.
+type HookTarget string
+
+const (
+	FixtureConstructor HookTarget = "fixture_constructor"
+	Cleanup            HookTarget = "t.Cleanup"
+)
+
+// SuiteTest describes a suite method rewritten as a top-level test.
+// Parallel is true only when the test has no blockers.
+type SuiteTest struct {
+	Method   model.Method `json:"method"`
+	Name     string       `json:"name"`
+	Parallel bool         `json:"parallel"`
+}
+
+// Test describes whether to insert t.Parallel in an ordinary test, which stays
+// in its original file. Parallel is false whenever there is any blocker.
+type Test struct {
+	Name     string         `json:"name"`
+	Position model.Position `json:"position"`
+	Parallel bool           `json:"parallel"`
+}
+
+// Build produces a deterministic rewrite plan from discovery and analysis.
+// Inputs are read-only. The returned report can be encoded with encoding/json.
+func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error) {
+	if discovered == nil || analyzed == nil {
+		return nil, errors.New("build rewrite plan: discovery and analysis are required")
+	}
+	report := &Report{Schema: SchemaVersion, Files: []File{}}
+	type identity struct {
+		pkg, name string
+		pos       model.Position
+	}
+	suites := map[identity]model.Suite{}
+	eligibility := map[identity]analysis.Suite{}
+	for _, s := range discovered.Suites {
+		suites[identity{s.Package, s.Name, s.Position}] = s
+	}
+	for _, s := range analyzed.Suites {
+		id := identity{s.Package, s.Name, s.Position}
+		eligibility[id] = s
+		if _, ok := suites[id]; !ok {
+			suites[id] = s.Suite
+		}
+	}
+	type fileKey struct{ pkg, file string }
+	files := map[fileKey]*File{}
+	fileFor := func(pkg, filename string) *File {
+		key := fileKey{pkg, filename}
+		if files[key] == nil {
+			files[key] = &File{Package: pkg, Path: filename, Suites: []Suite{}, Tests: []Test{}}
+		}
+		return files[key]
+	}
+	// Reserve all generated names before deciding which suites can convert.
+	names := map[string][]identity{}
+	conversions := map[identity]*Conversion{}
+	for id, s := range suites {
+		c := conversion(s)
+		conversions[id] = c
+		reserved := []string{"file:" + c.NewFile, "symbol:" + c.Fixture.Type, "symbol:" + c.Fixture.Constructor}
+		for _, t := range c.Tests {
+			reserved = append(reserved, "symbol:"+t.Name)
+		}
+		for _, name := range reserved {
+			key := path.Dir(s.Position.File) + ":" + name
+			names[key] = append(names[key], id)
+		}
+	}
+	// Existing declarations and files must not be overwritten. Package facts
+	// include names beyond ordinary tests (types, variables and functions).
+	existing := map[string]bool{}
+	for _, p := range discovered.Packages {
+		for _, file := range p.Files {
+			filename := p.Position(file.Pos()).File
+			existing[path.Dir(filename)+":file:"+filename] = true
+			if p.Types != nil {
+				for _, name := range p.Types.Scope().Names() {
+					existing[path.Dir(filename)+":symbol:"+name] = true
+				}
+			}
+		}
+	}
+	for _, s := range suites {
+		existing[path.Dir(s.Position.File)+":file:"+s.Position.File] = true
+		existing[path.Dir(s.Position.File)+":symbol:"+s.Name] = true
+	}
+	for _, t := range discovered.Tests {
+		existing[path.Dir(t.Position.File)+":file:"+t.Position.File] = true
+		existing[path.Dir(t.Position.File)+":symbol:"+t.Name] = true
+	}
+	collisions := map[identity]bool{}
+	for key, owners := range names {
+		if !existing[key] {
+			continue
+		}
+		for _, id := range owners {
+			// Moving to the original path is an in-place suite rewrite.
+			if key != path.Dir(id.pos.File)+":file:"+id.pos.File {
+				collisions[id] = true
+			}
+		}
+	}
+	for _, owners := range names {
+		if len(owners) > 1 {
+			for _, id := range owners {
+				collisions[id] = true
+			}
+		}
+	}
+	for id, s := range suites {
+		result := Suite{Name: s.Name, Position: s.Position, Action: Convert, Reasons: []Reason{}}
+		a, known := eligibility[id]
+		for _, f := range analyzed.Findings {
+			if suiteFinding(discovered, s, f) && f.Severity == "report" {
+				finding := f
+				result.Reasons = append(result.Reasons, Reason{Code: f.RuleID, Message: f.Reason, Finding: &finding})
+			}
+		}
+		if !known || (!a.Convertible && len(result.Reasons) == 0) {
+			result.Reasons = append(result.Reasons, Reason{Code: "analysis", Message: "Suite has no convertible analysis result."})
+		}
+		for _, h := range s.Hooks {
+			if h.Name == "SetupSubTest" || h.Name == "TearDownSubTest" {
+				result.Reasons = append(result.Reasons, Reason{Code: "subtest-hook", Message: h.Name + " requires manual subtest lifecycle conversion."})
+			}
+		}
+		if collisions[id] {
+			result.Reasons = append(result.Reasons, Reason{Code: "collision", Message: "Generated file, fixture or test name collision with another suite or existing declaration in the directory."})
+		}
+		sortJSON(result.Reasons)
+		if len(result.Reasons) > 0 {
+			result.Action = Unchanged
+		} else {
+			c := conversions[id]
+			for i := range c.Tests {
+				for _, m := range a.Tests {
+					if m.Name == c.Tests[i].Method.Name && m.Position == c.Tests[i].Method.Position {
+						c.Tests[i].Parallel = m.CanRunInParallel
+					}
+				}
+				if blocked(analyzed.Findings, func(f model.Finding) bool { return suiteFinding(discovered, s, f) }, c.Tests[i].Method.Name) {
+					c.Tests[i].Parallel = false
+				}
+			}
+			result.Conversion = c
+		}
+		f := fileFor(s.Package, s.Position.File)
+		f.Suites = append(f.Suites, result)
+	}
+	for _, t := range discovered.Tests {
+		parallel := false
+		for _, a := range analyzed.Tests {
+			if a.Package == t.Package && a.Name == t.Name && a.Position == t.Position {
+				parallel = a.CanRunInParallel
+			}
+		}
+		if blocked(analyzed.Findings, func(f model.Finding) bool { return f.Suite == "" && f.Position.File == t.Position.File }, t.Name) {
+			parallel = false
+		}
+		f := fileFor(t.Package, t.Position.File)
+		f.Tests = append(f.Tests, Test{Name: t.Name, Position: t.Position, Parallel: parallel})
+	}
+	for _, f := range files {
+		sortJSON(f.Suites)
+		sortJSON(f.Tests)
+		report.Files = append(report.Files, *f)
+	}
+	sort.Slice(report.Files, func(i, j int) bool {
+		a, b := report.Files[i], report.Files[j]
+		if a.Package != b.Package {
+			return a.Package < b.Package
+		}
+		return a.Path < b.Path
+	})
+	return report, nil
+}
+
+// sortJSON orders copied plan slices by their complete serialized value.
+func sortJSON[T any](values []T) {
+	sort.Slice(values, func(i, j int) bool {
+		// Plan values contain only JSON-encodable model data.
+		a, _ := json.Marshal(values[i])
+		b, _ := json.Marshal(values[j])
+		return string(a) < string(b)
+	})
+}
+
+func conversion(s model.Suite) *Conversion {
+	stem := strings.TrimSuffix(s.Name, "Suite")
+	if stem == "" {
+		stem = s.Name
+	}
+	letters := []rune(stem)
+	if len(letters) > 0 {
+		letters[0] = unicode.ToLower(letters[0])
+	}
+	fixture := string(letters) + "Fixture"
+	c := &Conversion{
+		NewFile: path.Join(path.Dir(s.Position.File), strings.ToLower(stem)+"_test.go"),
+		Fixture: Fixture{Type: fixture, Constructor: "new" + capitalized(stem) + "Fixture", Fields: []model.Field{}},
+		Hooks:   []Hook{}, Helpers: append([]model.Method{}, s.Helpers...), Tests: []SuiteTest{}, EntryPoints: append([]model.Test{}, s.EntryPoints...),
+	}
+	c.RewriteOriginal = c.NewFile == s.Position.File
+	for _, field := range s.Fields {
+		// Discovery includes the embedded testify base; the fixture replaces it.
+		if field.Name == "Suite" && field.Type == "suite.Suite" {
+			continue
+		}
+		c.Fixture.Fields = append(c.Fixture.Fields, field)
+	}
+	for _, h := range s.Hooks {
+		target := FixtureConstructor
+		if strings.HasPrefix(h.Name, "TearDown") || h.Name == "AfterTest" {
+			target = Cleanup
+		}
+		c.Hooks = append(c.Hooks, Hook{Method: h, Target: target})
+	}
+	for _, m := range s.Tests {
+		c.Tests = append(c.Tests, SuiteTest{Method: m, Name: "Test" + capitalized(stem) + "_" + capitalized(strings.TrimPrefix(m.Name, "Test"))})
+	}
+	sortJSON(c.Fixture.Fields)
+	// Cleanup entries are registration order: t.Cleanup executes in reverse.
+	rank := map[string]int{"SetupSuite": 0, "SetupTest": 1, "BeforeTest": 2, "TearDownSuite": 3, "TearDownTest": 4, "AfterTest": 5}
+	sort.Slice(c.Hooks, func(i, j int) bool { return rank[c.Hooks[i].Method.Name] < rank[c.Hooks[j].Method.Name] })
+	sortJSON(c.Helpers)
+	sortJSON(c.Tests)
+	sortJSON(c.EntryPoints)
+	return c
+}
+
+func capitalized(name string) string {
+	letters := []rune(name)
+	if len(letters) > 0 {
+		letters[0] = unicode.ToUpper(letters[0])
+	}
+	return string(letters)
+}
+
+// Findings carry no package field. Resolve their file through typed package
+// facts, then match the suite identity within that package. Without facts,
+// require an exact file belonging to the suite, never just its directory.
+func suiteFinding(discovered *model.Report, s model.Suite, f model.Finding) bool {
+	if f.Suite != s.Name {
+		return false
+	}
+	packageMatch := false
+	for _, p := range discovered.Packages {
+		for _, file := range p.Files {
+			if p.Position(file.Pos()).File == f.Position.File {
+				if p.Path != s.Package {
+					return false
+				}
+				packageMatch = true
+			}
+		}
+	}
+	if f.Position.File == s.Position.File {
+		return true
+	}
+	for _, field := range s.Fields {
+		if field.Position.File == f.Position.File {
+			return true
+		}
+	}
+	for _, methods := range [][]model.Method{s.Hooks, s.Tests, s.Helpers} {
+		for _, m := range methods {
+			if m.Position.File == f.Position.File {
+				return true
+			}
+		}
+	}
+	// A finding can point into a package helper rather than a suite method.
+	// Only use package ownership when the suite identity is unambiguous.
+	if packageMatch {
+		for _, other := range discovered.Suites {
+			if other.Package == s.Package && other.Name == s.Name && other.Position != s.Position {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func blocked(findings []model.Finding, matches func(model.Finding) bool, test string) bool {
+	for _, f := range findings {
+		if matches(f) && (f.Test == test || f.Test == "") {
+			if f.Severity == "report" || f.Severity == "error" || f.Severity == "blocks-parallel" {
+				return true
+			}
+		}
+	}
+	return false
+}

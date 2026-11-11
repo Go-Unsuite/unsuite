@@ -31,3 +31,7 @@ Exit status is 1 if any finding has severity `error` or `blocks-parallel`,
 construct unchanged. Analysis never modifies source files. Static analysis can
 miss problems hidden behind interfaces and reflection; `--verify` is the
 backstop. In this version the flag is accepted without additional behavior.
+
+The separate rewrite planning schema is described in
+[plan-schema.md](../plan-schema.md). Planning consumes analysis without changing
+this report or its schema.

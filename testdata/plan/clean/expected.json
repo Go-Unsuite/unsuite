@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "package": "github.com/mchau/unsuite/testdata/plan/clean",
+      "path": "testdata/plan/clean/sample_test.go",
+      "suites": [
+        {
+          "name": "RewardsSuite",
+          "position": "testdata/plan/clean/sample_test.go:8:6",
+          "action": "convert",
+          "reasons": [],
+          "conversion": {
+            "new_file": "testdata/plan/clean/rewards_test.go",
+            "fixture": {
+              "type": "rewardsFixture",
+              "constructor": "newRewardsFixture",
+              "fields": [
+                {
+                  "name": "Balance",
+                  "type": "int",
+                  "position": "testdata/plan/clean/sample_test.go:10:2"
+                }
+              ]
+            },
+            "hooks": [
+              {
+                "method": {
+                  "name": "SetupTest",
+                  "position": "testdata/plan/clean/sample_test.go:13:1",
+                  "reads": null,
+                  "writes": [
+                    "Balance"
+                  ],
+                  "calls": null
+                },
+                "target": "fixture_constructor"
+              },
+              {
+                "method": {
+                  "name": "TearDownTest",
+                  "position": "testdata/plan/clean/sample_test.go:14:1",
+                  "reads": null,
+                  "writes": [
+                    "Balance"
+                  ],
+                  "calls": null
+                },
+                "target": "t.Cleanup"
+              }
+            ],
+            "helpers": [
+              {
+                "name": "reward",
+                "position": "testdata/plan/clean/sample_test.go:15:1",
+                "reads": [
+                  "Balance"
+                ],
+                "writes": [
+                  "Balance"
+                ],
+                "calls": null
+              }
+            ],
+            "tests": [
+              {
+                "method": {
+                  "name": "TestGrantsReward",
+                  "position": "testdata/plan/clean/sample_test.go:16:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": [
+                    "reward"
+                  ]
+                },
+                "name": "TestRewards_GrantsReward",
+                "parallel": true
+              }
+            ],
+            "entry_points": [
+              {
+                "name": "TestRewardsSuite",
+                "package": "github.com/mchau/unsuite/testdata/plan/clean",
+                "position": "testdata/plan/clean/sample_test.go:17:1",
+                "subtests": null
+              }
+            ]
+          }
+        }
+      ],
+      "tests": []
+    }
+  ]
+}

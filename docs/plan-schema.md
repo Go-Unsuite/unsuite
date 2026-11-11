@@ -1,0 +1,48 @@
+# Rewrite plan JSON schema 1
+
+`plan.Build` produces a read-only plan from discovery and analysis. Encode its
+result with `encoding/json`. The top-level `schema` is `1`; `files` is an array
+ordered by package and original path. Paths use discovery's relative root and
+forward slashes. Positions are `file:line:column` strings.
+
+Each file has `package`, `path`, `suites`, and `tests`. Unlisted declarations and
+ordinary tests stay in their original files. Each suite has `name`, `position`,
+`action` (`convert` or `unchanged`), and `reasons`. A reason has `code`, `message`,
+and optionally the complete original analysis `finding`. Unchanged suites omit
+`conversion`. Report findings, unsupported subtest hooks, missing convertible
+analysis, and naming collisions leave a suite unchanged.
+
+A conversion has:
+
+- `new_file`: the destination in the source directory, from the lowercase suite
+  stem plus `_test.go`. The stem removes the final `Suite` suffix.
+- `rewrite_original`: present and true when `new_file` equals the original file.
+  This rewrites only the suite declarations in place, preserving other code.
+  Otherwise only the suite code moves to the destination.
+- `fixture`: `type`, `constructor`, and carried-over `fields`. The embedded
+  testify `suite.Suite` is excluded. RewardsSuite and rewardsSuite both produce
+  `rewardsFixture` and `newRewardsFixture`.
+- `hooks`: objects with the original `method` and `target`. Constructor hooks
+  target `fixture_constructor`, in SetupSuite, SetupTest, BeforeTest order.
+  Cleanup hooks target `t.Cleanup`, in registration order TearDownSuite,
+  TearDownTest, AfterTest, so execution is AfterTest, TearDownTest, TearDownSuite.
+  SetupSubTest and TearDownSubTest require manual conversion.
+- `helpers`: original methods that become fixture methods.
+- `tests`: objects with the original `method`, generated `name`, and `parallel`.
+  Names are `Test<CapitalizedStem>_<CapitalizedMethod>` after removing the
+  method's `Test` prefix. `parallel` permits inserting `t.Parallel()` only if
+  analysis permits it and no report, error, or blocks-parallel finding applies.
+- `entry_points`: original suite runners to remove from their original files.
+
+Ordinary test plans have `name`, `position`, and `parallel`, using the same
+blocker rule. A blocked test does not prevent conversion of its suite.
+
+Generated file, fixture, constructor, and test names are reserved across suites
+in the same directory, including internal and external test packages. Colliding
+suites both remain unchanged. Existing files and package declarations are also
+reserved; a suite's original file is allowed as its own rewrite destination.
+
+Collections are arrays, including when empty; nested discovery values retain
+the discovery schema (including null reference arrays). Fields, helpers, tests,
+entry points, reasons, and suites sort by their complete JSON representation.
+Hooks sort by the lifecycle order above. No source files or input values change.
