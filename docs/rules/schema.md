@@ -3,8 +3,8 @@
 `unsuite analyze --json` writes one JSON document. Changes to this shape require
 an increment of `schema`. All arrays are deterministic and all positions are
 strings of the form `file:line:column`, relative to the working directory with
-forward slashes. Findings sort by file, numeric line, numeric column, then rule
-and subject.
+forward slashes. Findings are de-duplicated and sort by file, numeric line,
+numeric column, then rule and subject.
 
 The top-level object contains:
 
@@ -33,6 +33,27 @@ its tests have `can_run_in_parallel` set to false.
 [P006](P006.md) has severity `blocks-parallel` and sets only the reading test's
 `can_run_in_parallel` to false. It does not block suite conversion or change
 other tests' eligibility. Other findings can independently affect these flags.
+
+[P001](P001.md) reports environment changes, [P002](P002.md) reports
+working-directory changes, and [P012](P012.md) reports shared package-variable
+writes. These have severity `blocks-parallel` and mark affected tests unable
+to run in parallel. P012 retains the former shared-variable check; P003 and
+P005 are retired and are never emitted.
+
+P001, P002, and [P007](P007.md) follow calls into helper functions and methods
+for suite tests, ordinary tests, and their `t.Run` subtests. Each subtest gets
+its own findings. Call positions point to the actual offending call, including
+calls in helper files, rather than the test's call to the helper. P001 emits
+one finding per distinct reachable environment call site and names the variable
+and helper route in its reason. Its suggested fix moves configuration into a
+parameter. Recursive helpers are visited once per test so scanning terminates.
+
+P007 warns about calls into non-analyzed, non-standard-library packages. Its
+severity is `warning`, but it still keeps the affected test sequential.
+Repeatable `--trust=<exact import path>` flags suppress only P007 for exactly
+matching packages; parent or partial paths do not match. Trust does not suppress
+P001 or P002. Analysis uses local source only, without network access or
+executing analyzed packages. Discovery fields remain unchanged.
 
 Exit status is 1 if any finding has severity `error` or `blocks-parallel`,
 0 otherwise, and 2 for a tool error. A report finding leaves the affected

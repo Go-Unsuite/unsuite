@@ -1,12 +1,20 @@
 package analysis
 
 import (
+	"context"
 	"go/ast"
+	"go/constant"
+	"go/token"
 	"go/types"
+	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/mchau/unsuite/internal/model"
+	"golang.org/x/mod/modfile"
+	"golang.org/x/tools/go/packages"
 )
 
 // Report is the versioned analysis result. The embedded discovery descriptions
@@ -46,15 +54,41 @@ func (r *Report) HasBlockers() bool {
 
 // Analyze applies safety rules without modifying the discovery model or source.
 func Analyze(discovered *model.Report) *Report {
+	return AnalyzeWithOptions(discovered, Options{})
+}
+
+// Options controls conservative warnings for packages outside the analyzed set.
+type Options struct {
+	Trust []string
+	// Dir is the directory external packages are resolved from, defaulting to the discovery directory.
+	Dir     string
+	Context context.Context
+}
+
+// AnalyzeWithOptions applies safety rules with exact package trust overrides.
+func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 	r := &Report{Schema: 1, Findings: []model.Finding{}, Suites: []Suite{}, Tests: []Test{}}
 	currentPackage := ""
 	blocked := map[string]bool{}
 	unconvertible := map[string]bool{}
 	reportedMocks := map[string]bool{}
+	reportedCalls := map[string]bool{}
 	key := func(pkg, suite, test string) string { return pkg + "/" + suite + "/" + test }
 	add := func(id, severity, suite, test string, pos model.Position, reason, fix string) {
-		if severity == "error" || severity == "blocks-parallel" || severity == "report" {
+		if id == "P001" || id == "P002" || id == "P007" {
+			site := key(currentPackage, suite, test) + "/" + id + "/" + pos.String()
+			if reportedCalls[site] {
+				return
+			}
+			reportedCalls[site] = true
+		}
+
+		if severity == "error" || severity == "blocks-parallel" || severity == "report" || id == "P007" {
 			blocked[key(currentPackage, suite, test)] = true
+			for parent := test; strings.Contains(parent, "/"); {
+				parent = parent[:strings.LastIndex(parent, "/")]
+				blocked[key(currentPackage, suite, parent)] = true
+			}
 		}
 		if severity == "report" && suite != "" {
 			unconvertible[key(currentPackage, suite, "")] = true
@@ -77,6 +111,96 @@ func Analyze(discovered *model.Report) *Report {
 	for _, s := range discovered.Suites {
 		currentPackage = s.Package
 		analyzeSuiteState(s, add)
+	}
+	graph := newCallGraph(discovered, options)
+	trusted := map[string]bool{}
+	for _, path := range options.Trust {
+		trusted[path] = true
+	}
+	checkCalls := func(root model.FunctionFacts, suite, test string) {
+		writeFinding := func(write model.Reference) {
+			add("P012", "blocks-parallel", suite, test, write.Position, "Write to shared package variable "+write.Object.Name()+" can race with other tests.", "Move "+write.Object.Name()+" into per-test state and pass that state explicitly to helpers.")
+		}
+		var shared func(model.FunctionFacts)
+		shared = func(fn model.FunctionFacts) {
+			for _, write := range fn.SharedWrites {
+				writeFinding(write)
+			}
+			var subs func([]model.SubtestFacts)
+			subs = func(entries []model.SubtestFacts) {
+				for _, sub := range entries {
+					for _, write := range sub.SharedWrites {
+						writeFinding(write)
+					}
+					subs(sub.Subtests)
+				}
+			}
+			subs(fn.Subtests)
+		}
+		shared(root)
+
+		for _, reached := range graph.reachable(root) {
+			if reached.Callback != "" {
+				add("P007", "warning", suite, test, reached.Position, "calls unresolved t.Run callback "+reached.Callback+" which may touch global state", "Use a statically resolvable callback and analyze its global state use.")
+				continue
+			}
+			obj := reached.Object
+			if obj == nil || obj.Pkg() == nil {
+				continue
+			}
+			shared(graph.functions[functionKey(obj)])
+			path := obj.Pkg().Path()
+			route := ""
+			if len(reached.Helpers) > 0 {
+				route = " via helper " + strings.Join(reached.Helpers, " -> ")
+			}
+			if processCall(obj) {
+				id, fix := "P001", "Move the configuration into a parameter instead of changing the process environment."
+				name := path + "." + obj.Name()
+				if path == "testing" {
+					name = "t." + obj.Name()
+				}
+				argument := ""
+				if obj.Name() == "Chdir" {
+					id, fix = "P002", "Pass an explicit directory parameter instead of changing the process working directory."
+				} else if obj.Name() != "Clearenv" && len(reached.Expression.Args) > 0 {
+					// Constants include named and concatenated environment variable names.
+					for _, p := range discovered.Packages {
+						if value := p.TypesInfo.Types[reached.Expression.Args[0]].Value; value != nil && value.Kind() == constant.String {
+							argument = strconv.Quote(constant.StringVal(value))
+							break
+						}
+					}
+					if argument == "" {
+						if lit, ok := reached.Expression.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							argument = lit.Value
+						}
+					}
+					if argument == "" {
+						if ident, ok := reached.Expression.Args[0].(*ast.Ident); ok {
+							argument = ident.Name
+						} else {
+							argument = "<dynamic>"
+						}
+					}
+				}
+				add(id, "blocks-parallel", suite, test, reached.Position, "calls "+name+"("+argument+")"+route, fix)
+			}
+			if !graph.analyzed[path] && !graph.isStandard(path) && !trusted[path] {
+				add("P007", "warning", suite, test, reached.Position, "calls package "+strconv.Quote(path)+" which was not analyzed and may touch global state"+reached.Unavailable+route, "Analyze the package or add its exact import path with --trust after checking its global state use.")
+			}
+		}
+	}
+	var checkSubtests func([]model.SubtestFacts, string, string)
+	checkSubtests = func(subtests []model.SubtestFacts, suite, parent string) {
+		for _, sub := range subtests {
+			name := parent + "/" + sub.Name
+			if sub.Unresolved != "" {
+				add("P007", "warning", suite, name, sub.Position, "calls unresolved t.Run callback "+sub.Unresolved+" which may touch global state", "Use a statically resolvable callback and analyze its global state use.")
+			}
+			checkCalls(model.FunctionFacts{Calls: sub.Calls, SharedWrites: sub.SharedWrites}, suite, name)
+			checkSubtests(sub.Subtests, suite, name)
+		}
 	}
 	for _, p := range discovered.Packages {
 		currentPackage = p.Path
@@ -178,7 +302,7 @@ func Analyze(discovered *model.Report) *Report {
 					add("P011", "blocks-parallel", suite, test, write.Position, "Write to shared database handle "+write.Object.Name()+" is unsafe in parallel tests.", "Do not call t.Parallel(); use one transaction per test (go-txdb) or template databases.")
 				}
 				for _, write := range fn.SharedWrites {
-					add("P001", "blocks-parallel", suite, test, write.Position, "Write to shared package variable "+write.Object.Name()+" can race with other tests.", "Move "+write.Object.Name()+" into per-test state and pass that state explicitly to helpers.")
+					add("P012", "blocks-parallel", suite, test, write.Position, "Write to shared package variable "+write.Object.Name()+" can race with other tests.", "Move "+write.Object.Name()+" into per-test state and pass that state explicitly to helpers.")
 				}
 				if len(fn.MockUses) > 0 {
 					add("R005", "report", suite, test, fn.MockUses[0].Position, "Use of testify/mock is left in place because mock expectations require manual conversion.", "Replace testify/mock with a per-test fake before converting this test.")
@@ -201,9 +325,6 @@ func Analyze(discovered *model.Report) *Report {
 					if local, ok := functions[obj]; ok {
 						visit(local)
 					}
-					if processCall(obj) {
-						add("P002", "blocks-parallel", suite, test, p.Position(call.Pos()), obj.Name()+" changes process-wide state that is unsafe in parallel tests.", "Remove "+obj.Name()+" from this test and inject per-test configuration instead of changing process-wide state.")
-					}
 					return true
 				})
 			}
@@ -215,9 +336,12 @@ func Analyze(discovered *model.Report) *Report {
 				if s.Package == p.Path && s.Name == recv {
 					if isTestMethod(fn.Name) {
 						check(fn, recv, fn.Name)
+						checkCalls(fn, recv, fn.Name)
+						checkSubtests(fn.Subtests, recv, fn.Name)
 						for _, h := range p.Functions {
 							if receiver(h.Object) == recv && hook(h.Name) {
 								check(h, recv, fn.Name)
+								checkCalls(h, recv, fn.Name)
 							}
 						}
 					}
@@ -227,6 +351,8 @@ func Analyze(discovered *model.Report) *Report {
 				for _, t := range r.Tests {
 					if t.Package == p.Path && t.Position == fn.Position {
 						check(fn, "", t.Name)
+						checkCalls(fn, "", t.Name)
+						checkSubtests(fn.Subtests, "", t.Name)
 					}
 				}
 			}
@@ -597,4 +723,351 @@ func oneLetterSlip(a, b string) bool {
 		j++
 	}
 	return edits+len(y)-j+len(x)-i == 1
+}
+
+// callGraph is built once for an analysis. Dependency declarations are syntax
+// only: no external package is type-checked or executed.
+type callGraph struct {
+	functions   map[string]model.FunctionFacts
+	analyzed    map[string]bool
+	standard    map[string]bool
+	excluded    []string
+	unavailable map[string]bool
+	names       map[string]string
+	fallback    bool
+}
+type reachedCall struct {
+	model.CallFacts
+	Helpers     []string
+	Unavailable string
+	Callback    string
+}
+
+func (g *callGraph) isStandard(path string) bool {
+	if !g.fallback {
+		return g.standard[path]
+	}
+	for _, prefix := range g.excluded {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") {
+			return false
+		}
+	}
+	return !strings.Contains(strings.Split(path, "/")[0], ".")
+}
+
+func newCallGraph(report *model.Report, options Options) *callGraph {
+	g := &callGraph{functions: map[string]model.FunctionFacts{}, analyzed: map[string]bool{}, standard: map[string]bool{}, unavailable: map[string]bool{}, names: map[string]string{}}
+	dir := options.Dir
+	if dir == "" {
+		dir = report.Dir
+	}
+	ctx := options.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Disable network resolution and cgo, including for the std listing.
+	env := append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "CGO_ENABLED=0", "GOTOOLCHAIN=local")
+	std, err := packages.Load(&packages.Config{Context: ctx, Dir: dir, Env: env, Mode: packages.NeedName}, "std")
+	g.fallback = err != nil || len(std) == 0
+	for _, p := range std {
+		if len(p.Errors) > 0 {
+			g.fallback = true
+		}
+		g.standard[p.PkgPath] = true
+		g.names[p.PkgPath] = p.Name
+	}
+	// The conservative fallback excludes module and replacement paths, including
+	// dotless local module names. A malformed/unreadable go.mod falls back to the
+	// analyzed package paths as well.
+	for base := dir; base != ""; base = filepath.Dir(base) {
+		data, readErr := os.ReadFile(filepath.Join(base, "go.mod"))
+		if readErr == nil {
+			if file, parseErr := modfile.Parse("go.mod", data, nil); parseErr == nil {
+				if file.Module != nil {
+					g.excluded = append(g.excluded, file.Module.Mod.Path)
+				}
+				for _, replacement := range file.Replace {
+					g.excluded = append(g.excluded, replacement.Old.Path)
+				}
+			}
+			break
+		}
+		if filepath.Dir(base) == base {
+			break
+		}
+	}
+	for _, p := range report.Packages {
+		g.analyzed[p.Path] = true
+		g.excluded = append(g.excluded, p.Path)
+		for _, fn := range p.Functions {
+			g.functions[functionKey(fn.Object)] = fn
+		}
+	}
+	// Collect the external roots actually called by analyzed declarations. The
+	// typed import graph supplies their transitive import paths, allowing one
+	// syntax load for this run and no further loads while following calls.
+	paths := map[string]bool{}
+	seen := map[string]bool{}
+	var imports func(*types.Package)
+	imports = func(p *types.Package) {
+		if p == nil || seen[p.Path()] || g.isStandard(p.Path()) {
+			return
+		}
+		seen[p.Path()] = true
+		g.names[p.Path()] = p.Name()
+		if !g.analyzed[p.Path()] {
+			paths[p.Path()] = true
+		}
+		for _, imp := range p.Imports() {
+			imports(imp)
+		}
+	}
+	visited := map[string]bool{}
+	var calls func([]model.CallFacts, []model.SubtestFacts)
+	calls = func(entries []model.CallFacts, subs []model.SubtestFacts) {
+		for _, call := range entries {
+			if call.Object != nil && call.Object.Pkg() != nil && !g.analyzed[call.Object.Pkg().Path()] {
+				imports(call.Object.Pkg())
+			} else if call.Object != nil && !visited[functionKey(call.Object)] {
+				visited[functionKey(call.Object)] = true
+				fn := g.functions[functionKey(call.Object)]
+				calls(fn.Calls, fn.Subtests)
+			}
+		}
+		for _, sub := range subs {
+			calls(sub.Calls, sub.Subtests)
+		}
+	}
+	for _, p := range report.Packages {
+		for _, fn := range p.Functions {
+			if isTestMethod(fn.Name) || hook(fn.Name) {
+				calls(fn.Calls, fn.Subtests)
+			}
+		}
+	}
+	patterns := make([]string, 0, len(paths))
+	for path := range paths {
+		patterns = append(patterns, path)
+		g.unavailable[path] = true
+	}
+	sort.Strings(patterns)
+	if len(patterns) == 0 {
+		return g
+	}
+	loaded, loadErr := packages.Load(&packages.Config{Context: ctx, Dir: dir, Env: env, Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax}, patterns...)
+	if loadErr != nil {
+		return g
+	} // Each affected call reports the unavailable source as P007.
+	for _, p := range loaded {
+		if len(p.Errors) != 0 || len(p.Syntax) == 0 {
+			continue
+		}
+		g.unavailable[p.PkgPath] = false
+		g.addDependency(p, dir)
+	}
+	return g
+}
+
+func (g *callGraph) addDependency(p *packages.Package, dir string) {
+	pkg := types.NewPackage(p.PkgPath, p.Name)
+	// Syntax can resolve package functions, receiver methods with a named
+	// receiver, and testing.T process calls. Everything else remains uncertain.
+	for _, file := range p.Syntax {
+		imports := map[string]string{}
+		for _, spec := range file.Imports {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				continue
+			} // Invalid syntax is already a package load error.
+			name := g.names[path]
+			if name == "" {
+				name = filepath.Base(path)
+			}
+			if spec.Name != nil {
+				name = spec.Name.Name
+			}
+			imports[name] = path
+		}
+		position := func(at token.Pos) model.Position {
+			pos := p.Fset.Position(at)
+			name, err := filepath.Rel(dir, pos.Filename)
+			if err != nil {
+				name = pos.Filename
+			}
+			return model.Position{File: filepath.ToSlash(name), Line: pos.Line, Column: pos.Column}
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			signature := types.NewSignatureType(nil, nil, nil, nil, nil, false)
+			receivers := map[string]string{}
+			if fn.Recv != nil && len(fn.Recv.List) == 1 {
+				field := fn.Recv.List[0]
+				typ := field.Type
+				pointer := false
+				if star, ok := typ.(*ast.StarExpr); ok {
+					typ = star.X
+					pointer = true
+				}
+				if id, ok := typ.(*ast.Ident); ok {
+					named := types.NewNamed(types.NewTypeName(token.NoPos, pkg, id.Name, nil), types.NewStruct(nil, nil), nil)
+					var recvType types.Type = named
+					if pointer {
+						recvType = types.NewPointer(named)
+					}
+					signature = types.NewSignatureType(types.NewVar(token.NoPos, pkg, "", recvType), nil, nil, nil, nil, false)
+					for _, name := range field.Names {
+						receivers[name.Name] = id.Name
+					}
+				}
+			}
+			obj := types.NewFunc(fn.Pos(), pkg, fn.Name.Name, signature)
+			facts := model.FunctionFacts{Name: fn.Name.Name, Object: obj, Declaration: fn, Position: position(fn.Pos())}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				var target *types.Func
+				fun := ast.Unparen(call.Fun)
+				for {
+					if indexed, ok := fun.(*ast.IndexExpr); ok {
+						fun = ast.Unparen(indexed.X)
+						continue
+					}
+					if indexed, ok := fun.(*ast.IndexListExpr); ok {
+						fun = ast.Unparen(indexed.X)
+						continue
+					}
+					break
+				}
+				switch e := fun.(type) {
+				case *ast.Ident:
+					// Builtins and conversions cannot call package code. Other identifiers
+					// resolve to a local declaration if one exists; uncertainty is checked
+					// after every declaration has been indexed.
+					if types.Universe.Lookup(e.Name) == nil {
+						target = types.NewFunc(e.Pos(), pkg, e.Name, types.NewSignatureType(nil, nil, nil, nil, nil, false))
+					}
+				case *ast.SelectorExpr:
+					if id, ok := e.X.(*ast.Ident); ok {
+						if path := imports[id.Name]; path != "" {
+							target = types.NewFunc(e.Pos(), types.NewPackage(path, id.Name), e.Sel.Name, types.NewSignatureType(nil, nil, nil, nil, nil, false))
+						} else if recv := receivers[id.Name]; recv != "" {
+							named := types.NewNamed(types.NewTypeName(token.NoPos, pkg, recv, nil), types.NewStruct(nil, nil), nil)
+							sig := types.NewSignatureType(types.NewVar(token.NoPos, pkg, "", types.NewPointer(named)), nil, nil, nil, nil, false)
+							target = types.NewFunc(e.Pos(), pkg, e.Sel.Name, sig)
+						} else {
+							// Explicit *testing.T parameters can be resolved without types.
+							if fn.Type.Params != nil {
+								for _, field := range fn.Type.Params.List {
+									for _, name := range field.Names {
+										if name.Name != id.Name {
+											continue
+										}
+										if star, ok := field.Type.(*ast.StarExpr); ok {
+											if sel, ok := star.X.(*ast.SelectorExpr); ok {
+												if alias, ok := sel.X.(*ast.Ident); ok && imports[alias.Name] == "testing" && sel.Sel.Name == "T" {
+													target = types.NewFunc(e.Pos(), types.NewPackage("testing", "testing"), e.Sel.Name, types.NewSignatureType(nil, nil, nil, nil, nil, false))
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+				// A conversion to a declared type is safe; unknown function values and
+				// method receivers are kept as unresolved calls for conservative warnings.
+				if id, ok := fun.(*ast.Ident); ok && target != nil {
+					for _, declaration := range file.Decls {
+						if gen, ok := declaration.(*ast.GenDecl); ok {
+							for _, spec := range gen.Specs {
+								if typ, ok := spec.(*ast.TypeSpec); ok && typ.Name.Name == id.Name {
+									return true
+								}
+							}
+						}
+					}
+				}
+				facts.Calls = append(facts.Calls, model.CallFacts{Object: target, Expression: call, Position: position(call.Pos())})
+				return true
+			})
+			g.functions[functionKey(obj)] = facts
+		}
+	}
+}
+
+func (g *callGraph) reachable(root model.FunctionFacts) []reachedCall {
+	seen := map[string]bool{}
+	if root.Object != nil {
+		seen[functionKey(root.Object)] = true
+	}
+	var result []reachedCall
+	var visit func([]model.CallFacts, []string, *reachedCall)
+	var subcalls func([]model.SubtestFacts, []string, *reachedCall)
+	subcalls = func(subs []model.SubtestFacts, helpers []string, origin *reachedCall) {
+		for _, sub := range subs {
+			if sub.Unresolved != "" {
+				if origin != nil {
+					origin.Unavailable = "; its callback could not be resolved"
+				} else {
+					result = append(result, reachedCall{CallFacts: model.CallFacts{Position: sub.Position}, Callback: sub.Unresolved})
+				}
+			}
+			visit(sub.Calls, helpers, origin)
+			subcalls(sub.Subtests, helpers, origin)
+		}
+	}
+	visit = func(calls []model.CallFacts, helpers []string, origin *reachedCall) {
+		for _, call := range calls {
+			reached := reachedCall{CallFacts: call, Helpers: append([]string(nil), helpers...)}
+			if call.Object == nil || call.Object.Pkg() == nil {
+				if origin != nil {
+					origin.Unavailable = "; its calls could not be resolved from source"
+				}
+				continue
+			}
+			path := call.Object.Pkg().Path()
+			if g.unavailable[path] {
+				reached.Unavailable = "; its source could not be read"
+			}
+			fn, found := g.functions[functionKey(call.Object)]
+			if !found && !g.isStandard(path) && !g.analyzed[path] && !g.unavailable[path] {
+				reached.Unavailable = "; its calls could not be resolved from source"
+			}
+			// Keep a stable pointer while recursion records syntax uncertainty.
+			entry := &reached
+			nextOrigin := origin
+			if !g.analyzed[path] && !g.isStandard(path) {
+				nextOrigin = entry
+			}
+			if found && !seen[functionKey(call.Object)] {
+				seen[functionKey(call.Object)] = true
+				route := append(append([]string(nil), helpers...), fn.Name)
+				visit(fn.Calls, route, nextOrigin)
+				subcalls(fn.Subtests, route, nextOrigin)
+			}
+			result = append(result, *entry)
+		}
+	}
+	visit(root.Calls, nil, nil)
+	return result
+}
+
+// Receiver pointer spelling does not distinguish methods in a Go method set.
+func functionKey(fn *types.Func) string {
+	if fn == nil || fn.Pkg() == nil {
+		return ""
+	}
+	key := fn.Pkg().Path() + "."
+	if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+		if named := typeName(sig.Recv().Type()); named != nil {
+			key += named.Obj().Name() + "."
+		}
+	}
+	return key + fn.Name()
 }

@@ -1342,3 +1342,264 @@ func TestAC5_AnalyzeReadOnlyDatabaseAndNewRuleDocumentation(t *testing.T) {
 		})
 	}
 }
+
+// safetyCallPosition locates the call expression, rather than its containing
+// test or helper declaration. Columns are byte columns as in go/token.
+func safetyCallPosition(t *testing.T, sample, function, call string) reportPosition {
+	t.Helper()
+	file := "testdata/analyze/" + sample + "/sample_test.go"
+	data, err := os.ReadFile(filepath.Join("../..", file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(data)
+	start := strings.Index(source, function)
+	if start < 0 {
+		t.Fatalf("fixture %s lacks function %q", sample, function)
+	}
+	offset := strings.Index(source[start:], call)
+	if offset < 0 {
+		t.Fatalf("fixture %s function %s lacks call %s", sample, function, call)
+	}
+	offset += start
+	line := strings.Count(source[:offset], "\n") + 1
+	column := offset - strings.LastIndex(source[:offset], "\n")
+	return reportPosition{File: file, Line: line, Column: column}
+}
+
+func safetyFinding(t *testing.T, report map[string]any, rule, suite, test, child string, pos reportPosition, call, variable, helper string) {
+	t.Helper()
+	var matches []map[string]any
+	for _, f := range reportObjects(t, report["findings"]) {
+		if reportString(t, f, "rule_id") != rule || reportString(t, f, "suite") != suite {
+			continue
+		}
+		subject := reportString(t, f, "test")
+		// The contract requires a separate subject for a subtest but does not
+		// prescribe its separator.
+		if child == "" && subject != test {
+			continue
+		}
+		if child != "" && (subject == test || !strings.Contains(subject, test) || !strings.Contains(subject, child)) {
+			continue
+		}
+		if reportPositionString(t, f) == pos {
+			matches = append(matches, f)
+		}
+	}
+	if len(matches) != 1 {
+		t.Errorf("%s %s.%s child=%q at %+v: want one finding, got %d", rule, suite, test, child, pos, len(matches))
+		return
+	}
+	f := matches[0]
+	severity := "blocks-parallel"
+	if rule == "P007" {
+		severity = "warning"
+	}
+	if got := reportString(t, f, "severity"); got != severity {
+		t.Errorf("%s severity=%q, want %s", rule, got, severity)
+	}
+	reason := reportString(t, f, "reason")
+	for _, text := range []string{call, variable, helper} {
+		if text != "" && !strings.Contains(reason, text) {
+			t.Errorf("%s reason %q must name %q", rule, reason, text)
+		}
+	}
+	if helper != "" && rule != "P007" && !strings.Contains(reason, "via helper") {
+		t.Errorf("indirect %s reason must describe helper route: %q", rule, reason)
+	}
+	if helper == "" && strings.Contains(reason, "via helper") {
+		t.Errorf("direct call has helper route: %q", reason)
+	}
+	fix := strings.ToLower(reportString(t, f, "suggested_fix"))
+	if strings.TrimSpace(fix) == "" || rule == "P001" && !strings.Contains(fix, "parameter") {
+		t.Errorf("%s fix must describe remediation (environment configuration as a parameter): %q", rule, fix)
+	}
+	if got := reportString(t, f, "rule_url"); got != "docs/rules/"+rule+".md" {
+		t.Errorf("rule URL=%q", got)
+	}
+}
+
+func safetyEligibility(t *testing.T, report map[string]any, want bool) {
+	t.Helper()
+	for _, test := range reportObjects(t, report["tests"]) {
+		if got := reportBool(t, test, "can_run_in_parallel"); got != want {
+			t.Errorf("%s parallel=%v, want %v", test["name"], got, want)
+		}
+	}
+	for _, suite := range reportObjects(t, report["suites"]) {
+		for _, test := range reportObjects(t, suite["tests"]) {
+			if got := reportBool(t, test, "can_run_in_parallel"); got != want {
+				t.Errorf("%s.%s parallel=%v, want %v", suite["name"], test["name"], got, want)
+			}
+		}
+	}
+}
+
+func safetyProcessMatrix(t *testing.T, sample, rule string, operations []struct{ name, call, variable string }) {
+	t.Helper()
+	binary := buildUnsuite(t)
+	report := newRuleReport(t, binary, sample, 1)
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			for _, suite := range []string{"", "SafetySuite"} {
+				declaration := "func TestDirect" + op.name + "("
+				call := op.call
+				if suite != "" {
+					declaration = "func (s *SafetySuite) TestDirect" + op.name + "("
+					call = strings.ReplaceAll(call, "t.", "s.T().")
+				}
+				pos := safetyCallPosition(t, sample, declaration, call)
+				// Reasons use the API name, independent of the suite receiver spelling.
+				safetyFinding(t, report, rule, suite, "TestDirect"+op.name, "", pos, op.call, op.variable, "")
+				pos = safetyCallPosition(t, sample, "func helper"+op.name+"(", op.call)
+				safetyFinding(t, report, rule, suite, "TestHelper"+op.name, "", pos, op.call, op.variable, "helper"+op.name)
+			}
+			suitePos := safetyCallPosition(t, sample, "func (s *SafetySuite) TestSub"+op.name+"(", op.call)
+			safetyFinding(t, report, rule, "SafetySuite", "TestSub"+op.name, "direct", suitePos, op.call, op.variable, "")
+			suitePos = safetyCallPosition(t, sample, "func helper"+op.name+"(", op.call)
+			safetyFinding(t, report, rule, "SafetySuite", "TestSub"+op.name, "helper", suitePos, op.call, op.variable, "helper"+op.name)
+			pos := safetyCallPosition(t, sample, "func TestSub"+op.name+"(", op.call)
+			safetyFinding(t, report, rule, "", "TestSub"+op.name, "direct", pos, op.call, op.variable, "")
+			pos = safetyCallPosition(t, sample, "func helper"+op.name+"(", op.call)
+			safetyFinding(t, report, rule, "", "TestSub"+op.name, "helper", pos, op.call, op.variable, "helper"+op.name)
+		})
+	}
+	first := operations[0]
+	pos := safetyCallPosition(t, sample, "func helper"+first.name+"(", first.call)
+	safetyFinding(t, report, rule, "", "TestRecursive", "", pos, first.call, first.variable, "helper"+first.name)
+	safetyEligibility(t, report, false)
+}
+
+func TestAC1_EnvironmentCallsFollowHelpersAndHaveSubtestFindings(t *testing.T) {
+	safetyProcessMatrix(t, "safetyenv", "P001", []struct{ name, call, variable string }{
+		{"Set", "os.Setenv", "REWARD_TTL"}, {"TSet", "t.Setenv", "T_TTL"},
+		{"Unset", "os.Unsetenv", "OLD_TTL"}, {"Clear", "os.Clearenv", ""},
+	})
+	binary := buildUnsuite(t)
+	report := publicReport(t, analyzeFixture(t, binary, "safetyenv", true))
+	for _, variable := range []string{"FIRST", "SECOND"} {
+		pos := safetyCallPosition(t, "safetyenv", "func twoSites(", "os.Setenv(\""+variable+"\"")
+		safetyFinding(t, report, "P001", "", "TestTwoSites", "", pos, "os.Setenv", variable, "twoSites")
+	}
+	count := 0
+	for _, f := range reportObjects(t, report["findings"]) {
+		if reportString(t, f, "test") == "TestTwoSites" && reportString(t, f, "rule_id") == "P001" {
+			count++
+		}
+		if reportString(t, f, "rule_id") == "P002" {
+			t.Errorf("environment change must not emit P002: %v", f)
+		}
+	}
+	if count != 2 {
+		t.Errorf("two distinct helper call sites reached twice: got %d P001, want 2", count)
+	}
+}
+
+func TestAC2_DirectoryCallsFollowHelpersAndHaveSubtestFindings(t *testing.T) {
+	safetyProcessMatrix(t, "safetydir", "P002", []struct{ name, call, variable string }{
+		{"OS", "os.Chdir", ""}, {"T", "t.Chdir", ""},
+	})
+}
+
+func TestAC3_ExactRepeatableTrustOnlySuppressesUnknownPackageWarnings(t *testing.T) {
+	binary := buildUnsuite(t)
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := "github.com/mchau/unsuite/testdata/analyze/safetyexternal"
+	analyze := func(sample string, trust ...string) map[string]any {
+		t.Helper()
+		args := []string{"analyze", "--json"}
+		for _, path := range trust {
+			args = append(args, "--trust="+path)
+		}
+		r := runUnsuite(t, binary, root, "0", append(args, "./testdata/analyze/"+sample)...)
+		wantCode := 0
+		if sample == "safetytruststate" {
+			wantCode = 1
+		}
+		if r.code != wantCode {
+			t.Errorf("exit=%d want %d; stdout=%s stderr=%s", r.code, wantCode, r.stdout, r.stderr)
+		}
+		return publicReport(t, r)
+	}
+	for _, trust := range [][]string{nil, {"github.com/mchau/unsuite/testdata/analyze"}, {pkg + "/child"}} {
+		report := analyze("safetytrust", trust...)
+		safetyFinding(t, report, "P007", "", "TestDirect", "", safetyCallPosition(t, "safetytrust", "func TestDirect(", "external.Touch"), pkg, "", "")
+		safetyFinding(t, report, "P007", "", "TestHelper", "", safetyCallPosition(t, "safetytrust", "func helper(", "external.Touch"), pkg, "", "helper")
+		safetyFinding(t, report, "P007", "", "TestSub", "child", safetyCallPosition(t, "safetytrust", "func TestSub(", "external.Touch"), pkg, "", "")
+		safetyFinding(t, report, "P007", "ExternalSuite", "TestDirect", "", safetyCallPosition(t, "safetytrust", "func (s *ExternalSuite) TestDirect(", "external.Touch"), pkg, "", "")
+		safetyFinding(t, report, "P007", "ExternalSuite", "TestHelper", "", safetyCallPosition(t, "safetytrust", "func helper(", "external.Touch"), pkg, "", "helper")
+		safetyEligibility(t, report, false)
+	}
+	trusted := analyze("safetytrust", "unrelated.invalid/pkg", pkg)
+	if got := ruleSubjects(t, trusted, "P007", "warning"); len(got) != 0 {
+		t.Errorf("exact trusted package still warns: %v", got)
+	}
+	safetyEligibility(t, trusted, true)
+	for _, trust := range [][]string{nil, {pkg}} {
+		report := analyze("safetytruststate", trust...)
+		for _, rule := range []string{"P001", "P002"} {
+			if got := ruleSubjects(t, report, rule, "blocks-parallel"); len(got) != 1 {
+				t.Errorf("trust=%v must retain one %s reached in external source, got %v", trust, rule, got)
+			}
+		}
+		safetyEligibility(t, report, false)
+	}
+	// When both packages are explicitly analyzed, their calls are known.
+	r := runUnsuite(t, binary, root, "0", "analyze", "--json", "./testdata/analyze/safetytrust", "./testdata/analyze/safetyexternal")
+	requireCode(t, r, 0)
+	known := publicReport(t, r)
+	if got := ruleSubjects(t, known, "P007", "warning"); len(got) != 0 {
+		t.Errorf("analyzed package must not warn: %v", got)
+	}
+}
+
+func TestAC4_CleanTestsStayParallelAndSharedWritesUseP012(t *testing.T) {
+	binary := buildUnsuite(t)
+	clean := newRuleReport(t, binary, "safetyclean", 0)
+	if got := reportObjects(t, clean["findings"]); len(got) != 0 {
+		t.Errorf("clean suite, ordinary test and subtest have findings: %v", got)
+	}
+	safetyEligibility(t, clean, true)
+	mixed := newRuleReport(t, binary, "mixed", 1)
+	found := ruleSubjects(t, mixed, "P012", "blocks-parallel")
+	requireRuleSubjects(t, found, "MixedSuite.TestShared")
+	if f, ok := found["MixedSuite.TestShared"]; ok {
+		if got := reportString(t, f, "reason"); got != "Write to shared package variable shared can race with other tests." {
+			t.Errorf("shared-write reason changed: %q", got)
+		}
+		if got := reportString(t, f, "suggested_fix"); got != "Move shared into per-test state and pass that state explicitly to helpers." {
+			t.Errorf("shared-write fix changed: %q", got)
+		}
+	}
+	for _, f := range reportObjects(t, mixed["findings"]) {
+		id := reportString(t, f, "rule_id")
+		if id == "P003" || id == "P005" {
+			t.Errorf("retired rule emitted: %v", f)
+		}
+		if reportString(t, f, "test") == "TestShared" && id == "P001" {
+			t.Errorf("shared writes must use P012: %v", f)
+		}
+	}
+}
+
+func TestAC5_ParallelSafetyRuleDocumentationMatchesFindingURLs(t *testing.T) {
+	for _, tc := range []struct{ rule, topic string }{
+		{"P001", "environment"}, {"P002", "director"}, {"P007", "trust"}, {"P012", "variable"},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			path := "docs/rules/" + tc.rule + ".md"
+			data, err := os.ReadFile(filepath.Join("../..", path))
+			if err != nil {
+				t.Fatalf("finding URL %s must resolve: %v", path, err)
+			}
+			lower := strings.ToLower(string(data))
+			if !strings.Contains(string(data), tc.rule) || !strings.Contains(lower, tc.topic) {
+				t.Errorf("%s must document %s (%s): %s", path, tc.rule, tc.topic, data)
+			}
+		})
+	}
+}

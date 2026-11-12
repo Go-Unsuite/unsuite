@@ -47,16 +47,104 @@ type FunctionFacts struct {
 	Declaration  *ast.FuncDecl
 	SharedWrites []Reference
 	MockUses     []Reference
+	Calls        []CallFacts
+	Subtests     []SubtestFacts
 	// Safety facts retain the offending use, not just the declaration.
 	WrongTFixtures    []Reference
 	ParallelResources []Reference
 	SharedDBWrites    []Reference
 }
 
+// CallFacts retains the resolved callee and arguments at one call site.
+// Object is nil for calls that cannot be resolved statically. Generic callees
+// use their origin object so they match their declaration's FunctionFacts.
+type CallFacts struct {
+	Object     *types.Func
+	Position   Position
+	Expression *ast.CallExpr
+}
+
+// SubtestFacts separates a t.Run callback from its parent's calls, allowing
+// each subtest to be analyzed as its own root without changing discovery JSON.
+type SubtestFacts struct {
+	Name         string
+	Position     Position
+	Body         *ast.BlockStmt
+	Calls        []CallFacts
+	Subtests     []SubtestFacts
+	Unresolved   string
+	SharedWrites []Reference
+}
+
 // Reference identifies an object use at its exact source location.
 type Reference struct {
 	Object   types.Object
 	Position Position
+}
+
+func describeCalls(p *load.Package, body *ast.BlockStmt, pos func(token.Pos) Position) ([]CallFacts, []SubtestFacts) {
+	return describeCallsSeen(p, body, pos, map[*ast.BlockStmt]bool{})
+}
+
+func describeCallsSeen(p *load.Package, body *ast.BlockStmt, pos func(token.Pos) Position, seen map[*ast.BlockStmt]bool) ([]CallFacts, []SubtestFacts) {
+	if seen[body] {
+		return nil, nil
+	}
+	seen[body] = true
+	defer delete(seen, body)
+	var calls []CallFacts
+	var subs []SubtestFacts
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		fun := ast.Unparen(call.Fun)
+		for {
+			switch indexed := fun.(type) {
+			case *ast.IndexExpr:
+				fun = ast.Unparen(indexed.X)
+			case *ast.IndexListExpr:
+				fun = ast.Unparen(indexed.X)
+			default:
+				goto resolved
+			}
+		}
+	resolved:
+		var obj *types.Func
+		switch fun := fun.(type) {
+		case *ast.Ident:
+			obj, _ = p.TypesInfo.ObjectOf(fun).(*types.Func)
+		case *ast.SelectorExpr:
+			obj, _ = p.TypesInfo.ObjectOf(fun.Sel).(*types.Func)
+		}
+		if obj != nil {
+			obj = obj.Origin()
+		}
+		calls = append(calls, CallFacts{Object: obj, Position: pos(call.Pos()), Expression: call})
+		if sel, ok := fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" && testingPointer(p.TypesInfo.TypeOf(sel.X)) && len(call.Args) == 2 {
+			if body := callbackBody(p, call.Args[1], map[types.Object]bool{}); body != nil {
+				sub := SubtestFacts{Name: subtestName(p, call.Args[0]), Position: pos(call.Pos()), Body: body}
+				sub.Calls, sub.Subtests = describeCallsSeen(p, body, pos, seen)
+				subs = append(subs, sub)
+				// Inspect the receiver and name without attributing the child body
+				// to the parent. They can themselves contain calls.
+				nested, _ := describeCallsInExpr(p, sel.X, pos)
+				calls = append(calls, nested...)
+				nested, _ = describeCallsInExpr(p, call.Args[0], pos)
+				calls = append(calls, nested...)
+				return false
+			}
+			subs = append(subs, SubtestFacts{Name: subtestName(p, call.Args[0]), Position: pos(call.Pos()), Unresolved: types.ExprString(call.Args[1])})
+			return false
+		}
+		return true
+	})
+	return calls, subs
+}
+
+func describeCallsInExpr(p *load.Package, expr ast.Expr, pos func(token.Pos) Position) ([]CallFacts, []SubtestFacts) {
+	return describeCalls(p, &ast.BlockStmt{List: []ast.Stmt{&ast.ExprStmt{X: expr}}}, pos)
 }
 
 func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts {
@@ -105,6 +193,7 @@ func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts
 					continue
 				}
 				f := FunctionFacts{Name: d.Name.Name, Position: pos(d.Pos()), Object: obj, Declaration: d}
+				f.Calls, f.Subtests = describeCalls(p, d.Body, pos)
 				ast.Inspect(d.Body, func(n ast.Node) bool {
 					if id, ok := n.(*ast.Ident); ok {
 						used := p.TypesInfo.Uses[id]
@@ -155,6 +244,28 @@ func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts
 				facts.Functions = append(facts.Functions, f)
 			}
 		}
+	}
+	// Keep shared writes on their enclosing function for the existing parent
+	// diagnostic, and also retain the references on each callback root.
+	var annotate func([]SubtestFacts)
+	annotate = func(subs []SubtestFacts) {
+		for i := range subs {
+			sub := &subs[i]
+			if sub.Body != nil {
+				start, end := pos(sub.Body.Pos()), pos(sub.Body.End())
+				for _, fn := range facts.Functions {
+					for _, write := range fn.SharedWrites {
+						if write.Position.File == start.File && !positionLess(write.Position, start) && positionLess(write.Position, end) {
+							sub.SharedWrites = append(sub.SharedWrites, write)
+						}
+					}
+				}
+			}
+			annotate(sub.Subtests)
+		}
+	}
+	for i := range facts.Functions {
+		annotate(facts.Functions[i].Subtests)
 	}
 	collectSafetyFacts(&facts)
 	sort.Slice(facts.Structs, func(i, j int) bool { return positionLess(facts.Structs[i].Position, facts.Structs[j].Position) })
@@ -359,4 +470,126 @@ func databaseWrite(name string) bool {
 		}
 	}
 	return false
+}
+
+// callbackBody resolves declarations and function values with a single assignment.
+// Multiple writes, including writes in another branch, make a value ambiguous.
+func callbackBody(p *load.Package, expr ast.Expr, seen map[types.Object]bool) *ast.BlockStmt {
+	expr = ast.Unparen(expr)
+	if literal, ok := expr.(*ast.FuncLit); ok {
+		return literal.Body
+	}
+	var obj types.Object
+	switch e := expr.(type) {
+	case *ast.Ident:
+		obj = p.TypesInfo.ObjectOf(e)
+	case *ast.SelectorExpr:
+		obj = p.TypesInfo.ObjectOf(e.Sel)
+	}
+	if obj == nil || seen[obj] {
+		return nil
+	}
+	seen[obj] = true
+	if fn, ok := obj.(*types.Func); ok {
+		for _, file := range p.Syntax {
+			for _, decl := range file.Decls {
+				if d, ok := decl.(*ast.FuncDecl); ok && p.TypesInfo.Defs[d.Name] == fn {
+					return d.Body
+				}
+			}
+		}
+		return nil
+	}
+	// Field objects are shared by all instances of a struct. Resolve only
+	// assignments on this receiver, never another instance of the same type.
+	var receiver types.Object
+	if sel, ok := expr.(*ast.SelectorExpr); ok {
+		id, ok := ast.Unparen(sel.X).(*ast.Ident)
+		if !ok {
+			return nil
+		}
+		receiver = p.TypesInfo.ObjectOf(id)
+		if receiver == nil {
+			return nil
+		}
+	}
+	count := 0
+	receiverWrites := 0
+	var value ast.Expr
+	var composite ast.Expr
+	for _, file := range p.Syntax {
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				for i, lhs := range n.Lhs {
+					var target types.Object
+					switch e := ast.Unparen(lhs).(type) {
+					case *ast.Ident:
+						target = p.TypesInfo.ObjectOf(e)
+					case *ast.SelectorExpr:
+						target = p.TypesInfo.ObjectOf(e.Sel)
+					}
+					if receiver != nil && target == receiver {
+						receiverWrites++
+						if i < len(n.Rhs) {
+							composite = n.Rhs[i]
+						}
+					}
+					if receiver != nil && target == obj {
+						sel, ok := ast.Unparen(lhs).(*ast.SelectorExpr)
+						if !ok {
+							continue
+						}
+						id, ok := ast.Unparen(sel.X).(*ast.Ident)
+						if !ok || p.TypesInfo.ObjectOf(id) != receiver {
+							continue
+						}
+					}
+					if target == obj {
+						count++
+						if i < len(n.Rhs) {
+							value = n.Rhs[i]
+						}
+					}
+				}
+			case *ast.ValueSpec:
+				for i, name := range n.Names {
+					if receiver != nil && p.TypesInfo.Defs[name] == receiver && i < len(n.Values) {
+						receiverWrites++
+						composite = n.Values[i]
+					}
+					if p.TypesInfo.Defs[name] == obj && i < len(n.Values) {
+						count++
+						value = n.Values[i]
+					}
+				}
+			}
+			return true
+		})
+	}
+	if receiver != nil {
+		if receiverWrites != 1 {
+			return nil
+		}
+		if composite != nil {
+			literal := ast.Unparen(composite)
+			if address, ok := literal.(*ast.UnaryExpr); ok && address.Op == token.AND {
+				literal = ast.Unparen(address.X)
+			}
+			if literal, ok := literal.(*ast.CompositeLit); ok {
+				for _, element := range literal.Elts {
+					if kv, ok := element.(*ast.KeyValueExpr); ok {
+						if id, ok := kv.Key.(*ast.Ident); ok && p.TypesInfo.ObjectOf(id) == obj {
+							count++
+							value = kv.Value
+						}
+					}
+				}
+			}
+		}
+	}
+	if count == 1 && value != nil {
+		return callbackBody(p, value, seen)
+	}
+	return nil
 }

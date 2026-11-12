@@ -139,7 +139,7 @@ func execute(args []string) error {
 		if err != nil {
 			return err
 		}
-		result := analysis.Analyze(report)
+		result := analysis.AnalyzeWithOptions(report, analysis.Options{Trust: o.Trust, Dir: dir, Context: context.Background()})
 		if o.JSON {
 			err = json.NewEncoder(os.Stdout).Encode(result)
 		} else {

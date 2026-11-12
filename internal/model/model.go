@@ -38,6 +38,7 @@ type Report struct {
 	Findings []Finding `json:"findings"`
 	// Packages exposes typed source facts without changing discovery membership.
 	Packages []PackageFacts `json:"-"`
+	Dir      string         `json:"-"`
 	Suites   []Suite        `json:"suites"`
 	Tests    []Test         `json:"tests"`
 }
@@ -113,7 +114,7 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 	if err != nil {
 		return nil, fmt.Errorf("discover suites: resolve directory: %w", err)
 	}
-	report := &Report{Schema: 1, Findings: []Finding{}, Suites: []Suite{}, Tests: []Test{}}
+	report := &Report{Dir: base, Schema: 1, Findings: []Finding{}, Suites: []Suite{}, Tests: []Test{}}
 	seenTests := map[string]bool{}
 	allSuites := map[string]*Suite{}
 	type pendingTest struct {
@@ -380,13 +381,7 @@ func subtests(p *load.Package, body *ast.BlockStmt, pos func(token.Pos) Position
 		if !ok || sel.Sel.Name != "Run" || !testingPointer(p.TypesInfo.TypeOf(sel.X)) {
 			return true
 		}
-		name := ""
-		if value := p.TypesInfo.Types[call.Args[0]].Value; value != nil && value.Kind() == constant.String {
-			name = constant.StringVal(value)
-		} else {
-			name = types.ExprString(call.Args[0])
-		}
-		sub := Subtest{Name: name, Position: pos(call.Pos())}
+		sub := Subtest{Name: subtestName(p, call.Args[0]), Position: pos(call.Pos())}
 		if callback, ok := call.Args[1].(*ast.FuncLit); ok {
 			sub.Subtests = subtests(p, callback.Body, pos)
 		}
@@ -400,6 +395,13 @@ func subtests(p *load.Package, body *ast.BlockStmt, pos func(token.Pos) Position
 		return positionLess(result[i].Position, result[j].Position)
 	})
 	return result
+}
+
+func subtestName(p *load.Package, name ast.Expr) string {
+	if value := p.TypesInfo.Types[name].Value; value != nil && value.Kind() == constant.String {
+		return constant.StringVal(value)
+	}
+	return types.ExprString(name)
 }
 
 func describeMethod(p *load.Package, f *ast.FuncDecl, receiver *types.Var, pos func(token.Pos) Position) Method {
