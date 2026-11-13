@@ -1,7 +1,8 @@
 version: 1
 route:
-  adapter: claude
-  egress: [api.anthropic.com]
+  adapter: codex
+  model: gpt-6.1-sol
+  egress: [api.openai.com, auth.openai.com, chatgpt.com]
 verify:
   command: [go, test, ./...]
 lanes:
