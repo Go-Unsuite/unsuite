@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	_ "github.com/mchau/unsuite/internal/testutil"
 	"testing"
 )
 

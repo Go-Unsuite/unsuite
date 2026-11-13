@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	_ "github.com/mchau/unsuite/internal/testutil"
 	"io/fs"
 	"os"
 	"os/exec"

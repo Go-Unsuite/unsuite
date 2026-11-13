@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	_ "github.com/mchau/unsuite/internal/testutil"
 	"os"
 	"path/filepath"
 	"reflect"

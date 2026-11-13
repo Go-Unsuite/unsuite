@@ -2,6 +2,7 @@ package analysis_test
 
 import (
 	"context"
+	_ "github.com/mchau/unsuite/internal/testutil"
 	"path/filepath"
 	"testing"
 

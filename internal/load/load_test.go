@@ -3,6 +3,7 @@ package load_test
 import (
 	"context"
 	"github.com/mchau/unsuite/internal/load"
+	_ "github.com/mchau/unsuite/internal/testutil"
 	"go/ast"
 	"path/filepath"
 	"testing"
