@@ -138,7 +138,7 @@ func diagnosticBytes(t *testing.T, r *rewrite.Result) []byte {
 	return append(b, '\n')
 }
 
-// This is the single golden writer. Normal verification only reads testdata.
+// Golden writers require explicit -update. Normal verification only reads testdata.
 func TestRewriteGoldens(t *testing.T) {
 	for _, name := range []string{"rewards", "state"} {
 		t.Run(name, func(t *testing.T) {
@@ -331,4 +331,130 @@ func TestAC5_StaleGoldenFailsWithDifferenceWithoutWriting(t *testing.T) {
 			}
 		})
 	}
+}
+
+// regressionPlan specifies destinations independently of the planner.
+func regressionPlan(names ...string) *plan.Report {
+	p := &plan.Report{Schema: 1, Files: []plan.File{{Package: "sample", Path: "sample_test.go"}}}
+	for _, stem := range names {
+		lower := strings.ToLower(stem[:1]) + stem[1:]
+		c := &plan.Conversion{
+			NewFile:     "sample_test.go",
+			Fixture:     plan.Fixture{Type: lower + "Fixture", Constructor: "new" + stem + "Fixture"},
+			Tests:       []plan.SuiteTest{{Method: model.Method{Name: "Test" + stem}, Name: "Test" + stem + "_Converted"}},
+			EntryPoints: []model.Test{{Name: "Test" + stem + "Suite"}},
+		}
+		p.Files[0].Suites = append(p.Files[0].Suites, plan.Suite{Name: stem + "Suite", Action: plan.Convert, Conversion: c})
+	}
+	return p
+}
+
+func applyRegression(t *testing.T, name string, p *plan.Report, wantError string) *rewrite.Result {
+	t.Helper()
+	dir := filepath.Join(root(t), "testdata/rewrite", name, "before")
+	sources, before := readTree(t, dir), readTree(t, dir)
+	planBefore, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := rewrite.Apply(sources, p)
+	if wantError != "" {
+		if err == nil || err.Error() != wantError || got != nil {
+			t.Fatalf("Apply = (%+v, %v), want (nil, %q)", got, err, wantError)
+		}
+	} else if err != nil || got == nil {
+		t.Fatalf("Apply = (%+v, %v), want successful result", got, err)
+	}
+	planAfter, marshalErr := json.Marshal(p)
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
+	if !bytes.Equal(planBefore, planAfter) || !reflect.DeepEqual(sources, before) {
+		t.Fatal("Apply modified its source map or plan")
+	}
+	again, againErr := rewrite.Apply(sources, p)
+	if !reflect.DeepEqual(got, again) || (err == nil) != (againErr == nil) || (err != nil && err.Error() != againErr.Error()) {
+		t.Fatalf("Apply is not deterministic: second result (%+v, %v)", again, againErr)
+	}
+	return got
+}
+
+func checkRegressionGolden(t *testing.T, name string, got *rewrite.Result) {
+	t.Helper()
+	dir := filepath.Join(root(t), "testdata/rewrite", name)
+	if testutil.Update {
+		if err := os.RemoveAll(filepath.Join(dir, "after")); err != nil {
+			t.Fatal(err)
+		}
+		for p, b := range got.Files {
+			write(t, filepath.Join(dir, "after", p), b)
+		}
+		write(t, filepath.Join(dir, "diagnostics.json"), diagnosticBytes(t, got))
+	}
+	want := readTree(t, filepath.Join(dir, "after"))
+	if !reflect.DeepEqual(got.Files, want) {
+		t.Errorf("%s complete output differs: want %s, got %s", name, want, got.Files)
+	}
+	diagnostics, err := os.ReadFile(filepath.Join(dir, "diagnostics.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(diagnostics, diagnosticBytes(t, got)) {
+		t.Errorf("%s diagnostics differ: want %s, got %s", name, diagnostics, diagnosticBytes(t, got))
+	}
+	tmp := t.TempDir()
+	for _, name := range []string{"go.mod", "go.sum"} {
+		b, err := os.ReadFile(filepath.Join(root(t), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(tmp, name), b)
+	}
+	for p, b := range got.Files {
+		formatted, err := format.Source(b)
+		if err != nil || !bytes.Equal(b, formatted) {
+			t.Fatalf("%s must pass gofmt: %v", p, err)
+		}
+		write(t, filepath.Join(tmp, p), b)
+	}
+	if out, err := command(t, tmp, "vet", "./..."); err != nil {
+		t.Fatalf("%s output fails go vet: %v\n%s", name, err, out)
+	}
+}
+
+func TestAC1_ReceiverValuesAndShadowing(t *testing.T) {
+	for _, tc := range []struct{ name, stem string }{{"receiver-value", "Value"}, {"receiver-shadow", "Shadow"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkRegressionGolden(t, tc.name, applyRegression(t, tc.name, regressionPlan(tc.stem), ""))
+		})
+	}
+}
+
+func TestAC2_SplitDeclarationsAndImports(t *testing.T) {
+	p := regressionPlan("Split")
+	c := p.Files[0].Suites[0].Conversion
+	c.NewFile = "split_test.go"
+	c.Helpers = []model.Method{{Name: "describe"}}
+	checkRegressionGolden(t, "split-file", applyRegression(t, "split-file", p, ""))
+}
+
+func TestAC3_MultipleSuitesAndGroupedType(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stems []string
+	}{{"multiple-suites", []string{"Alpha", "Beta"}}, {"grouped-type", []string{"Grouped"}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkRegressionGolden(t, tc.name, applyRegression(t, tc.name, regressionPlan(tc.stems...), ""))
+		})
+	}
+}
+
+func TestAC4_EarlyReturnRejectsWithoutMutation(t *testing.T) {
+	p := regressionPlan("Early")
+	p.Files[0].Suites[0].Conversion.Hooks = []plan.Hook{{Method: model.Method{Name: "SetupTest"}, Target: plan.FixtureConstructor}}
+	applyRegression(t, "early-return", p, "suite EarlySuite: hook SetupTest returns before cleanup registration")
+}
+
+func TestAC5_RealPlannerOutput(t *testing.T) {
+	checkRegressionGolden(t, "real-plan", applyCase(t, "real-plan"))
 }
