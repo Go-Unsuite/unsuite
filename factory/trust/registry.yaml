@@ -46,3 +46,13 @@ go:
     vetted_by: mchau
     vetted_at: 2026-11-11
     reason: Comment-preserving Go syntax trees for the rewrite stage, as the project spec names.
+  - name: github.com/malikov73/flakylint
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-12
+    reason: Flaky-test analyzers (parallelglobal, hardport, sleepassert) that analyze runs, as the project spec names.
+  - name: github.com/Antonboom/testifylint
+    versions: ["*"]
+    vetted_by: mchau
+    vetted_at: 2026-11-12
+    reason: testify usage analyzers (expected-actual and others) that analyze runs, as the project spec names.
