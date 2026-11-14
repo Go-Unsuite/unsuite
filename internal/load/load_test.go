@@ -5,6 +5,7 @@ import (
 	"github.com/mchau/unsuite/internal/load"
 	_ "github.com/mchau/unsuite/internal/testutil"
 	"go/ast"
+	"go/types"
 	"path/filepath"
 	"testing"
 )
@@ -43,5 +44,30 @@ func TestAC1_LoadTestFilesWithFullTypes(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("test-only PlainSuite was not loaded")
+	}
+}
+
+func TestLoaderRecordsTargetTypesSizes(t *testing.T) {
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOSUMDB", "off")
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "386")
+	t.Setenv("CGO_ENABLED", "0")
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := load.Packages(context.Background(), root, []string{"./testdata/analyze/clean"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pkg := range loaded {
+		if pkg.TypesSizes == nil {
+			t.Errorf("%s: missing loader-recorded target sizes", pkg.ID)
+			continue
+		}
+		if got := pkg.TypesSizes.Sizeof(types.Typ[types.Int]); got != 4 {
+			t.Errorf("%s: target int size=%d, want 386 size 4", pkg.ID, got)
+		}
 	}
 }

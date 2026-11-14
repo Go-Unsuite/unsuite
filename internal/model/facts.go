@@ -14,13 +14,15 @@ import (
 // excluded from discovery (custom base suites and package-level helpers).
 // Consumers must treat the syntax and type information as read-only.
 type PackageFacts struct {
-	Path      string
-	Types     *types.Package
-	TypesInfo *types.Info
-	Files     []*ast.File
-	Structs   []StructFacts
-	Functions []FunctionFacts
-	positions map[token.Pos]Position
+	Path       string
+	Types      *types.Package
+	TypesInfo  *types.Info
+	Fset       *token.FileSet
+	TypesSizes types.Sizes
+	Files      []*ast.File
+	Structs    []StructFacts
+	Functions  []FunctionFacts
+	positions  map[token.Pos]Position
 }
 
 // Position resolves a syntax node's position relative to Discover's directory.
@@ -148,7 +150,7 @@ func describeCallsInExpr(p *load.Package, expr ast.Expr, pos func(token.Pos) Pos
 }
 
 func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts {
-	facts := PackageFacts{Path: p.PkgPath, Types: p.Types, TypesInfo: p.TypesInfo, Files: p.Syntax, positions: map[token.Pos]Position{}}
+	facts := PackageFacts{Path: p.PkgPath, Types: p.Types, TypesInfo: p.TypesInfo, Fset: p.Fset, TypesSizes: p.TypesSizes, Files: p.Syntax, positions: map[token.Pos]Position{}}
 	for _, file := range p.Syntax {
 		ast.Inspect(file, func(n ast.Node) bool {
 			if n != nil {

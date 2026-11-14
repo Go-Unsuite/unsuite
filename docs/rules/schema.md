@@ -64,3 +64,11 @@ backstop. In this version the flag is accepted without additional behavior.
 The separate rewrite planning schema is described in
 [plan-schema.md](../plan-schema.md). Planning consumes analysis without changing
 this report or its schema.
+
+External findings use `flakylint/<check>` or `testifylint/<check>` ids and
+link to the corresponding upstream tool instead of a local rule page.
+All enabled flakylint checks have severity `blocks-parallel`; testifylint
+checks have severity `warning` and leave eligibility unchanged. Findings
+outside tests are attributed to callers where available; otherwise they do
+not change any test's eligibility. P012 remains active and takes precedence
+over parallelglobal only for the same write at the same source position.

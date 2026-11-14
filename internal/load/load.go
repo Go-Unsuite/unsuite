@@ -14,13 +14,14 @@ import (
 
 // Package contains a loaded package, including test files and type information.
 type Package struct {
-	ID        string
-	Name      string
-	PkgPath   string
-	Fset      *token.FileSet
-	Syntax    []*ast.File
-	Types     *types.Package
-	TypesInfo *types.Info
+	ID         string
+	Name       string
+	PkgPath    string
+	Fset       *token.FileSet
+	Syntax     []*ast.File
+	Types      *types.Package
+	TypesInfo  *types.Info
+	TypesSizes types.Sizes
 }
 
 // Packages loads patterns relative to dir, defaulting to ./... for no patterns.
@@ -39,7 +40,7 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 		Context: ctx,
 		Dir:     dir,
 		Tests:   true,
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedModule,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
 	}, patterns...)
 	if err != nil {
 		return nil, fmt.Errorf("load packages: %w", err)
@@ -69,6 +70,7 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 		result = append(result, &Package{
 			ID: p.ID, Name: p.Name, PkgPath: p.PkgPath,
 			Fset: p.Fset, Syntax: p.Syntax, Types: p.Types, TypesInfo: p.TypesInfo,
+			TypesSizes: p.TypesSizes,
 		})
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })

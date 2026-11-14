@@ -175,3 +175,41 @@ func TestAC4_TestVariantsDoNotDuplicateSuiteOrEntryPoint(t *testing.T) {
 		t.Errorf("ordinary tests = %v, want exactly one TestOrdinary", report.Tests)
 	}
 }
+
+func TestDiscoveryPreservesLoaderMetadata(t *testing.T) {
+	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOSUMDB", "off")
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := load.Packages(context.Background(), root, []string{"./testdata/analyze/clean"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := model.Discover(loaded, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, facts := range report.Packages {
+		matched := false
+		for _, pkg := range loaded {
+			if pkg.Types != facts.Types {
+				continue
+			}
+			matched = true
+			if facts.Fset == nil || facts.Fset != pkg.Fset {
+				t.Errorf("%s: discovery must retain original loader FileSet", facts.Path)
+			}
+			if facts.TypesSizes == nil || facts.TypesSizes != pkg.TypesSizes {
+				t.Errorf("%s: discovery must retain original loader TypesSizes", facts.Path)
+			}
+		}
+		if !matched {
+			t.Errorf("%s: no originating loaded package", facts.Path)
+		}
+	}
+	if len(report.Packages) == 0 {
+		t.Fatal("want discovered package metadata")
+	}
+}

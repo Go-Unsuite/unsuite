@@ -1604,3 +1604,228 @@ func TestAC5_ParallelSafetyRuleDocumentationMatchesFindingURLs(t *testing.T) {
 		})
 	}
 }
+
+func TestAC1_UpstreamFlakyChecksMergeIntoBothFormats(t *testing.T) {
+	binary := buildUnsuite(t)
+	text := analyzeFixture(t, binary, "upstreamflaky", false)
+	result := analyzeFixture(t, binary, "upstreamflaky", true)
+	requireCode(t, text, 1)
+	requireCode(t, result, 1)
+	report := publicReport(t, result)
+	for _, check := range []struct{ id, source string }{
+		{"flakylint/sleepassert", "time.Sleep(time.Second)"},
+		{"flakylint/hardport", "net.Listen("},
+		{"P001", "t.Setenv("},
+	} {
+		found := false
+		for _, f := range reportObjects(t, report["findings"]) {
+			if reportString(t, f, "rule_id") != check.id {
+				continue
+			}
+			found = true
+			pos := reportPositionString(t, f)
+			if pos.Line != upstreamSampleLine(t, "upstreamflaky", check.source) || pos.Column < 1 || !strings.HasSuffix(pos.File, "upstreamflaky/sample_test.go") {
+				t.Errorf("%s location = %+v", check.id, pos)
+			}
+			if reportString(t, f, "severity") != "blocks-parallel" {
+				t.Errorf("%s must block parallel execution: %v", check.id, f)
+			}
+			url := reportString(t, f, "rule_url")
+			if strings.HasPrefix(check.id, "flakylint/") && !strings.HasPrefix(url, "https://github.com/malikov73/flakylint") {
+				t.Errorf("tool documentation link = %q", url)
+			}
+			for _, value := range []string{check.id, "blocks-parallel", url, fmt.Sprintf("%s:%d:%d", pos.File, pos.Line, pos.Column)} {
+				if !strings.Contains(text.stdout, value) {
+					t.Errorf("text missing %q: %s", value, text.stdout)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("missing %s finding: %s", check.id, result.stdout)
+		}
+	}
+	for _, test := range reportObjects(t, report["tests"]) {
+		if reportBool(t, test, "can_run_in_parallel") {
+			t.Errorf("flaky and process-state tests must remain sequential: %v", test)
+		}
+	}
+}
+
+func TestAC2_ExpectedActualWarningPreservesEligibility(t *testing.T) {
+	binary := buildUnsuite(t)
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(jsonOutput bool) programResult {
+		args := []string{"analyze"}
+		if jsonOutput {
+			args = append(args, "--json")
+		}
+		for _, pkg := range []string{"github.com/stretchr/testify/assert", "github.com/stretchr/testify/suite", "github.com/davecgh/go-spew/spew", "github.com/pmezard/go-difflib/difflib", "gopkg.in/yaml.v3"} {
+			args = append(args, "--trust="+pkg)
+		}
+		return runUnsuite(t, binary, root, "0", append(args, "./testdata/analyze/upstreamassert")...)
+	}
+	text := run(false)
+	result := run(true)
+	requireCode(t, text, 0)
+	requireCode(t, result, 0)
+	report := publicReport(t, result)
+	count := 0
+	for _, f := range reportObjects(t, report["findings"]) {
+		id := reportString(t, f, "rule_id")
+		if strings.HasPrefix(id, "flakylint/") {
+			t.Errorf("unexpected flaky violation: %v", f)
+		}
+		if id != "testifylint/expected-actual" {
+			continue
+		}
+		count++
+		if reportString(t, f, "severity") != "warning" {
+			t.Errorf("want warning: %v", f)
+		}
+		url := reportString(t, f, "rule_url")
+		if !strings.HasPrefix(url, "https://github.com/Antonboom/testifylint") {
+			t.Errorf("documentation link = %q", url)
+		}
+		pos := reportPositionString(t, f)
+		if pos.Line < 1 || pos.Column < 1 || !strings.HasSuffix(pos.File, "upstreamassert/sample_test.go") {
+			t.Errorf("invalid source position: %+v", pos)
+		}
+		for _, value := range []string{id, "warning", url, fmt.Sprintf("%s:%d:%d", pos.File, pos.Line, pos.Column)} {
+			if !strings.Contains(text.stdout, value) {
+				t.Errorf("text missing %q", value)
+			}
+		}
+	}
+	if count != 2 {
+		t.Errorf("expected ordinary and suite expected-actual findings, got %d: %s", count, result.stdout)
+	}
+	for _, test := range reportObjects(t, report["tests"]) {
+		if !reportBool(t, test, "can_run_in_parallel") {
+			t.Errorf("warning blocked test: %v", test)
+		}
+	}
+	for _, suite := range reportObjects(t, report["suites"]) {
+		if !reportBool(t, suite, "convertible") {
+			t.Errorf("warning blocked conversion: %v", suite)
+		}
+		for _, method := range reportObjects(t, suite["tests"]) {
+			if !reportBool(t, method, "can_run_in_parallel") {
+				t.Errorf("warning blocked suite method: %v", method)
+			}
+		}
+	}
+}
+
+func TestAC4_VettoolReportsSharedWritesAndImportedHelperLocations(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(t.TempDir(), "unsuite-vet")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./cmd/unsuite-vet")
+	build.Dir = root
+	build.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build vettool: %v: %s", err, out)
+	}
+	cmd := exec.CommandContext(ctx, "go", "vet", "-vettool="+binary, "./testdata/analyze/vetpositions")
+	cmd.Dir = root
+	cmd.Env = build.Env
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Errorf("want diagnostics exit 1, got %v: %s", err, out)
+	}
+	for _, want := range []string{
+		`sample_test.go:11:2:.*P012`,
+		`helper/helper.go:6:6:.*P001`,
+	} {
+		if !regexp.MustCompile(want).Match(out) {
+			t.Errorf("want source diagnostic %q, got %s", want, out)
+		}
+	}
+	for _, forbidden := range []string{"panic:", "P003", "P005", ":0:0:"} {
+		if strings.Contains(string(out), forbidden) {
+			t.Errorf("invalid vet output %q: %s", forbidden, out)
+		}
+	}
+}
+
+func TestAC5_SharedWritesDeduplicateAndSuiteEligibilityIsPackageLocal(t *testing.T) {
+	binary := buildUnsuite(t)
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := runUnsuite(t, binary, root, "0", "analyze", "--json", "./testdata/analyze/sharedparallel", "./testdata/analyze/eligibilitybad", "./testdata/analyze/eligibilitygood")
+	requireCode(t, result, 1)
+	report := publicReport(t, result)
+	counts := map[string]int{}
+	upstreamCount := 0
+	for _, f := range reportObjects(t, report["findings"]) {
+		id := reportString(t, f, "rule_id")
+		if id == "P012" {
+			counts[reportString(t, f, "test")]++
+		}
+		if id == "flakylint/parallelglobal" {
+			upstreamCount++
+			pos := reportPositionString(t, f)
+			if reportString(t, f, "test") != "TestParallelParen" || pos.Line != 24 || pos.Column != 2 {
+				t.Errorf("upstream must report only the non-overlapping parallel target, got %v", f)
+			}
+			if reportString(t, f, "severity") != "blocks-parallel" {
+				t.Errorf("upstream severity: %v", f)
+			}
+		}
+		if id == "P003" || id == "P005" {
+			t.Errorf("retired rule emitted: %v", f)
+		}
+	}
+	for _, name := range []string{"TestSequential", "TestParallel", "TestParallelMap", "TestParallelParen", "TestSequentialParen"} {
+		if counts[name] != 1 {
+			t.Errorf("%s P012 count=%d, want 1", name, counts[name])
+		}
+	}
+	if upstreamCount != 1 {
+		t.Errorf("want one upstream parallelglobal finding at its distinct source position, got %d", upstreamCount)
+	}
+	seen := 0
+	for _, suite := range reportObjects(t, report["suites"]) {
+		if reportString(t, suite, "name") != "SameSuite" {
+			continue
+		}
+		seen++
+		good := strings.HasSuffix(reportString(t, suite, "package"), "/eligibilitygood")
+		if reportBool(t, suite, "convertible") != good {
+			t.Errorf("conversion must remain package local: %v", suite)
+		}
+		for _, method := range reportObjects(t, suite["tests"]) {
+			if reportBool(t, method, "can_run_in_parallel") != good {
+				t.Errorf("parallel eligibility must remain package local: %v", method)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Errorf("want two SameSuite packages, got %d", seen)
+	}
+}
+
+func upstreamSampleLine(t *testing.T, sample, text string) int {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("../../testdata/analyze", sample, "sample_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, line := range strings.Split(string(data), "\n") {
+		if strings.Contains(line, text) {
+			return i + 1
+		}
+	}
+	t.Fatalf("fixture %s lacks %q", sample, text)
+	return 0
+}

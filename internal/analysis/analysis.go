@@ -14,6 +14,7 @@ import (
 
 	"github.com/mchau/unsuite/internal/model"
 	"golang.org/x/mod/modfile"
+	goanalysis "golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -60,6 +61,8 @@ func Analyze(discovered *model.Report) *Report {
 // Options controls conservative warnings for packages outside the analyzed set.
 type Options struct {
 	Trust []string
+	// OwnOnly skips upstream checks for the exported unsuite analysis pass.
+	OwnOnly bool
 	// Dir is the directory external packages are resolved from, defaulting to the discovery directory.
 	Dir     string
 	Context context.Context
@@ -411,13 +414,47 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 		}
 
 	}
+
+	// P012 retains ownership of shared writes even when upstream also reports them.
+	sharedWrites := map[model.Position]bool{}
+	for _, finding := range r.Findings {
+		if finding.RuleID == "P012" {
+			sharedWrites[finding.Position] = true
+		}
+	}
+	for _, p := range discovered.Packages {
+		if options.OwnOnly {
+			break
+		}
+		currentPackage = p.Path
+		err := runExternal(p, func(id, severity, url string, diagnostic goanalysis.Diagnostic) {
+			pos := p.Position(diagnostic.Pos)
+			if id == "flakylint/parallelglobal" && sharedWrites[pos] {
+				return
+			}
+			subjects := externalSubjects(discovered, graph, p, diagnostic.Pos, r.Suites)
+			for _, subject := range subjects {
+				currentPackage = subject.pkg
+				if subject.suite == "" && subject.test == "" {
+					// Uncalled helpers and package declarations have no eligibility subject.
+					r.Findings = append(r.Findings, model.Finding{RuleID: id, Severity: severity, Position: pos, Reason: diagnostic.Message, SuggestedFix: "Follow the upstream analyzer's recommendation.", RuleURL: url})
+					continue
+				}
+				add(id, severity, subject.suite, subject.test, pos, diagnostic.Message, "Follow the upstream analyzer's recommendation.")
+				r.Findings[len(r.Findings)-1].RuleURL = url
+			}
+		})
+		if err != nil {
+			add("analysis", "error", "", "", model.Position{}, "Run upstream analyzers: "+err.Error(), "Load complete typed package metadata and retry.")
+		}
+	}
 	for i := range r.Suites {
 		s := &r.Suites[i]
 		if unconvertible[key(s.Package, s.Name, "")] {
 			s.Convertible = false
 		}
 		for j := range s.Tests {
-			s.Tests[j].CanRunInParallel = s.Convertible && !blocked[key(s.Package, s.Name, s.Tests[j].Name)]
+			s.Tests[j].CanRunInParallel = s.Convertible && !blocked[key(s.Package, s.Name, "")] && !blocked[key(s.Package, s.Name, s.Tests[j].Name)]
 		}
 	}
 	for i := range r.Tests {
