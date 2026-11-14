@@ -1,8 +1,7 @@
 # Codex for everything, sized to the task: astra for breaking documents down
 # and for review (a different model from the authors, VER-03), sol for
-# writing and code, luna for triage. The mate (Talk and its watcher) runs on
-# NVIDIA's free minimax, asked directly: it needs answers, not an agent. The
-# Claude routes stay defined to switch back. Signed-in CLIs and NVIDIA_API_KEY.
+# writing and code and for the mate (Talk and its watcher), luna for triage.
+# The Claude routes stay defined to switch back. Signed-in CLIs, no API keys.
 # Protected: change through a factory review.
 reserve: 0.25
 audit_rate: 0
@@ -14,7 +13,6 @@ routes:
   codex-astra: {adapter: codex, model: gpt-6-astra, context: 272000, data_class: internal, egress: [api.openai.com, auth.openai.com, chatgpt.com]}
   codex-sol: {adapter: codex, model: gpt-6.1-sol, context: 272000, data_class: internal, egress: [api.openai.com, auth.openai.com, chatgpt.com]}
   codex-luna: {adapter: codex, model: gpt-6-luna, context: 272000, data_class: internal, egress: [api.openai.com, auth.openai.com, chatgpt.com]}
-  nvidia-minimax: {adapter: nvidia, model: minimaxai/minimax-m3.1-flash, context: 128000, data_class: internal, egress: [integrate.api.nvidia.com]}
 # Minimum valid floors: acceptance may be zero, evidence must be at least one.
 roles:
   breakdown:
@@ -62,6 +60,6 @@ roles:
     default: codex-sol
     floor: {acceptance: 0, evidence: 1}
   mate:
-    routes: [nvidia-minimax]
-    default: nvidia-minimax
+    routes: [codex-sol]
+    default: codex-sol
     floor: {acceptance: 0, evidence: 1}
