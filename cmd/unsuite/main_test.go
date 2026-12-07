@@ -16,21 +16,44 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
+var (
+	buildDir  string
+	buildOnce sync.Once
+	buildErr  error
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if buildDir != "" {
+		os.RemoveAll(buildDir)
+	}
+	os.Exit(code)
+}
+
+// buildUnsuite builds the command once per test binary; tests only run it.
 func buildUnsuite(t *testing.T) string {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "unsuite")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", binary, "./cmd/unsuite")
-	cmd.Dir = filepath.Join("..", "..")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build unsuite: %v\n%s", err, out)
+	buildOnce.Do(func() {
+		if buildDir, buildErr = os.MkdirTemp("", "unsuite-test"); buildErr != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "go", "build", "-o", filepath.Join(buildDir, "unsuite"), "./cmd/unsuite")
+		cmd.Dir = filepath.Join("..", "..")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			buildErr = fmt.Errorf("%v\n%s", err, out)
+		}
+	})
+	if buildErr != nil {
+		t.Fatalf("build unsuite: %v", buildErr)
 	}
-	return binary
+	return filepath.Join(buildDir, "unsuite")
 }
 
 func repository(t *testing.T, config string) string {
@@ -56,7 +79,9 @@ type programResult struct {
 
 func runUnsuite(t *testing.T, binary, dir, terminal string, args ...string) programResult {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// A prompt would block forever, so any bound catches it; keep it generous
+	// because package loading on a busy machine can take well over 10 seconds.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
@@ -142,6 +167,7 @@ func settings(t *testing.T, r programResult, command string, want map[string]any
 }
 
 func TestAC1_UsageAndHelp(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	dir := repository(t, "")
 	for _, tc := range []struct {
@@ -165,6 +191,7 @@ func TestAC1_UsageAndHelp(t *testing.T) {
 }
 
 func TestAC2_SettingsAndDefaults(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	for _, command := range []string{"migrate"} {
 		t.Run(command, func(t *testing.T) {
@@ -189,6 +216,7 @@ func TestAC2_SettingsAndDefaults(t *testing.T) {
 }
 
 func TestAC3_ConfigAndCommandLinePrecedence(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	dir := repository(t, "assert: stdlib\nstyle: functions\n")
 	for _, tc := range []struct {
@@ -230,6 +258,7 @@ func snapshot(t *testing.T, dir string) map[string]string {
 }
 
 func TestAC4_InvalidSettingsFailWithoutWriting(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	for _, tc := range []struct {
 		name       string
@@ -278,6 +307,7 @@ func TestAC4_InvalidSettingsFailWithoutWriting(t *testing.T) {
 }
 
 func TestAC5_TerminalDefaultNoticeAndNoInput(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	for _, command := range []string{"analyze", "migrate"} {
 		t.Run(command, func(t *testing.T) {
@@ -382,6 +412,7 @@ func sampleLine(t *testing.T, sample, text string) int {
 }
 
 func TestAC1_AnalyzeSuiteShapesAndLoadErrors(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	for sample, names := range map[string][]string{"plain": {"PlainSuite"}, "hooks": {"HookSuite"}, "helpers": {"HelperSuite"}, "multiple": {"AlphaSuite", "ZebraSuite"}} {
 		t.Run(sample, func(t *testing.T) {
@@ -460,6 +491,7 @@ func TestAC1_AnalyzeSuiteShapesAndLoadErrors(t *testing.T) {
 }
 
 func TestAC3_SubtestsMultipleEntriesAndBodilessDeclarations(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	dir := suiteRepository(t, "edge", "")
 	report := analysisReport(t, runUnsuite(t, binary, dir, "0", "analyze", "--json", "./..."))
@@ -496,6 +528,7 @@ func TestAC3_SubtestsMultipleEntriesAndBodilessDeclarations(t *testing.T) {
 }
 
 func TestAC4_DeterministicRelativeOutputAndPatternErrors(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	dir := suiteRepository(t, "multiple", "")
 	t.Run("no match", func(t *testing.T) {
@@ -554,6 +587,7 @@ func TestAC4_DeterministicRelativeOutputAndPatternErrors(t *testing.T) {
 }
 
 func TestAC5_AnalyzeDefaultsPrintReportInsteadOfSettings(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	dir := suiteRepository(t, "plain", "")
 	for _, flags := range [][]string{nil, {"--json"}} {
@@ -577,6 +611,7 @@ func TestAC5_AnalyzeDefaultsPrintReportInsteadOfSettings(t *testing.T) {
 }
 
 func TestAC2_AnalyzeListsMethodReferences(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	dir := suiteRepository(t, "helpers", "")
 	report := analysisReport(t, runUnsuite(t, binary, dir, "0", "analyze", "--json", "./..."))
@@ -774,6 +809,7 @@ func analyzeFixture(t *testing.T, binary, sample string, jsonOutput bool) progra
 }
 
 func TestAC1_AnalyzeVersionedFindingsAndParallelEligibility(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -852,6 +888,7 @@ func TestAC1_AnalyzeVersionedFindingsAndParallelEligibility(t *testing.T) {
 }
 
 func TestAC2_AnalyzeTextMatchesJSONAndIsStable(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	first := analyzeFixture(t, binary, "mixed", false)
 	requireCode(t, first, 1)
@@ -899,6 +936,7 @@ func TestAC2_AnalyzeTextMatchesJSONAndIsStable(t *testing.T) {
 }
 
 func TestAC3_AnalyzeReportOnlyConstructsRemainUnconverted(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	for _, tc := range []struct{ sample, suite, reason string }{
 		{"custombase", "CustomSuite", "embed"},
@@ -949,6 +987,7 @@ func TestAC3_AnalyzeReportOnlyConstructsRemainUnconverted(t *testing.T) {
 }
 
 func TestAC4_AnalyzeExitCodesInBothFormats(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -1032,6 +1071,7 @@ func suiteRuleSuite(t *testing.T, report map[string]any, name string, convertibl
 }
 
 func TestAC1_AnalyzeSetupSuiteDirectAndHelperWrites(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	r := analyzeFixture(t, binary, "setupwrite", true)
 	requireCode(t, r, 0)
@@ -1048,6 +1088,7 @@ func TestAC1_AnalyzeSetupSuiteDirectAndHelperWrites(t *testing.T) {
 }
 
 func TestAC2_AnalyzeReadOnlySetupSuiteStateRemainsConvertible(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	// Positive control: absence of all P004 analysis must not satisfy this test.
 	// Comparing the two samples proves the rule distinguishes writes from reads.
@@ -1068,6 +1109,7 @@ func TestAC2_AnalyzeReadOnlySetupSuiteStateRemainsConvertible(t *testing.T) {
 }
 
 func TestAC3_AnalyzeSideEffectBlocksOnlyReadingTest(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	r := analyzeFixture(t, binary, "sideeffect", true)
 	// Decode even when the exit code is wrong to expose missing rule assertions.
@@ -1093,6 +1135,7 @@ func TestAC3_AnalyzeSideEffectBlocksOnlyReadingTest(t *testing.T) {
 }
 
 func TestAC4_AnalyzeMisspelledHooksWereSilentlySkipped(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	r := analyzeFixture(t, binary, "hookspelling", true)
 	requireCode(t, r, 0)
@@ -1140,6 +1183,7 @@ func TestAC4_AnalyzeMisspelledHooksWereSilentlySkipped(t *testing.T) {
 }
 
 func TestAC5_AnalyzeSuiteRulesHaveDocumentationAndStableReports(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	for _, rule := range []string{"P004", "P006", "P009"} {
 		data, err := os.ReadFile(filepath.Join("../../docs/rules", rule+".md"))
@@ -1236,6 +1280,7 @@ func requireRuleSubjects(t *testing.T, found map[string]map[string]any, want ...
 }
 
 func TestAC1_AnalyzeParentFixtureReportsError(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	report := newRuleReport(t, binary, "fixturewrongt", 1)
 	found := ruleSubjects(t, report, "P008", "error")
@@ -1254,6 +1299,7 @@ func TestAC1_AnalyzeParentFixtureReportsError(t *testing.T) {
 }
 
 func TestAC2_AnalyzeChildFixtureUsesOwnT(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	// Positive control prevents a missing P008 implementation from passing.
 	control := newRuleReport(t, binary, "fixturewrongt", 1)
@@ -1265,6 +1311,7 @@ func TestAC2_AnalyzeChildFixtureUsesOwnT(t *testing.T) {
 }
 
 func TestAC3_AnalyzeParallelChildrenCaptureParentResource(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	report := newRuleReport(t, binary, "parallelshared", 1)
 	found := ruleSubjects(t, report, "P010", "blocks-parallel")
@@ -1282,6 +1329,7 @@ func TestAC3_AnalyzeParallelChildrenCaptureParentResource(t *testing.T) {
 }
 
 func TestAC4_AnalyzeSharedDatabaseWritesBlockParallel(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	report := newRuleReport(t, binary, "dbwrite", 1)
 	found := ruleSubjects(t, report, "P011", "blocks-parallel")
@@ -1312,6 +1360,7 @@ func TestAC4_AnalyzeSharedDatabaseWritesBlockParallel(t *testing.T) {
 }
 
 func TestAC5_AnalyzeReadOnlyDatabaseAndNewRuleDocumentation(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	report := newRuleReport(t, binary, "dbreadonly", 0)
 	if found := ruleSubjects(t, report, "P011", "blocks-parallel"); len(found) != 0 {
@@ -1473,6 +1522,7 @@ func safetyProcessMatrix(t *testing.T, sample, rule string, operations []struct{
 }
 
 func TestAC1_EnvironmentCallsFollowHelpersAndHaveSubtestFindings(t *testing.T) {
+	t.Parallel()
 	safetyProcessMatrix(t, "safetyenv", "P001", []struct{ name, call, variable string }{
 		{"Set", "os.Setenv", "REWARD_TTL"}, {"TSet", "t.Setenv", "T_TTL"},
 		{"Unset", "os.Unsetenv", "OLD_TTL"}, {"Clear", "os.Clearenv", ""},
@@ -1498,12 +1548,14 @@ func TestAC1_EnvironmentCallsFollowHelpersAndHaveSubtestFindings(t *testing.T) {
 }
 
 func TestAC2_DirectoryCallsFollowHelpersAndHaveSubtestFindings(t *testing.T) {
+	t.Parallel()
 	safetyProcessMatrix(t, "safetydir", "P002", []struct{ name, call, variable string }{
 		{"OS", "os.Chdir", ""}, {"T", "t.Chdir", ""},
 	})
 }
 
 func TestAC3_ExactRepeatableTrustOnlySuppressesUnknownPackageWarnings(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -1559,6 +1611,7 @@ func TestAC3_ExactRepeatableTrustOnlySuppressesUnknownPackageWarnings(t *testing
 }
 
 func TestAC4_CleanTestsStayParallelAndSharedWritesUseP012(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	clean := newRuleReport(t, binary, "safetyclean", 0)
 	if got := reportObjects(t, clean["findings"]); len(got) != 0 {
@@ -1588,6 +1641,7 @@ func TestAC4_CleanTestsStayParallelAndSharedWritesUseP012(t *testing.T) {
 }
 
 func TestAC5_ParallelSafetyRuleDocumentationMatchesFindingURLs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ rule, topic string }{
 		{"P001", "environment"}, {"P002", "director"}, {"P007", "trust"}, {"P012", "variable"},
 	} {
@@ -1606,6 +1660,7 @@ func TestAC5_ParallelSafetyRuleDocumentationMatchesFindingURLs(t *testing.T) {
 }
 
 func TestAC1_UpstreamFlakyChecksMergeIntoBothFormats(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	text := analyzeFixture(t, binary, "upstreamflaky", false)
 	result := analyzeFixture(t, binary, "upstreamflaky", true)
@@ -1652,6 +1707,7 @@ func TestAC1_UpstreamFlakyChecksMergeIntoBothFormats(t *testing.T) {
 }
 
 func TestAC2_ExpectedActualWarningPreservesEligibility(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	root, err := filepath.Abs("../..")
 	if err != nil {
@@ -1720,6 +1776,7 @@ func TestAC2_ExpectedActualWarningPreservesEligibility(t *testing.T) {
 }
 
 func TestAC4_VettoolReportsSharedWritesAndImportedHelperLocations(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
@@ -1757,6 +1814,7 @@ func TestAC4_VettoolReportsSharedWritesAndImportedHelperLocations(t *testing.T) 
 }
 
 func TestAC5_SharedWritesDeduplicateAndSuiteEligibilityIsPackageLocal(t *testing.T) {
+	t.Parallel()
 	binary := buildUnsuite(t)
 	root, err := filepath.Abs("../..")
 	if err != nil {

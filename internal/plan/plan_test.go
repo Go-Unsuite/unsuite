@@ -64,6 +64,7 @@ func encode(t *testing.T, v any) []byte {
 }
 
 func TestAC1_CleanSuiteMatchesGoldenPlan(t *testing.T) {
+	t.Parallel()
 	d, a := input(t, "clean")
 	if len(a.Suites) != 1 || !a.Suites[0].Convertible {
 		t.Fatalf("expected clean convertible suite: %+v", a)
@@ -103,6 +104,7 @@ func TestAC1_CleanSuiteMatchesGoldenPlan(t *testing.T) {
 }
 
 func TestAC2_ReportFindingsAndCollisionsLeaveSuitesUnchanged(t *testing.T) {
+	t.Parallel()
 	for _, sample := range []string{"reported", "collision"} {
 		t.Run(sample, func(t *testing.T) {
 			d, a := input(t, sample)
@@ -155,6 +157,7 @@ func TestAC2_ReportFindingsAndCollisionsLeaveSuitesUnchanged(t *testing.T) {
 }
 
 func TestAC3_OnlyUnblockedSuiteTestsRunInParallel(t *testing.T) {
+	t.Parallel()
 	d, a := input(t, "mixed")
 	got := build(t, d, a)
 	want := map[string]bool{"TestMixed_Safe": true, "TestMixed_Shared": false, "TestMixed_Process": false}
@@ -183,6 +186,7 @@ func TestAC3_OnlyUnblockedSuiteTestsRunInParallel(t *testing.T) {
 }
 
 func TestAC4_OrdinaryTestsStayInSharedFileWithSelectiveParallel(t *testing.T) {
+	t.Parallel()
 	d, a := input(t, "mixed")
 	got := build(t, d, a)
 	if len(got.Files) != 1 {
@@ -227,6 +231,7 @@ func TestAC4_OrdinaryTestsStayInSharedFileWithSelectiveParallel(t *testing.T) {
 }
 
 func TestAC5_InputOrderDoesNotChangePlanJSON(t *testing.T) {
+	t.Parallel()
 	d, a := input(t, "clean", "mixed", "collision", "reported")
 	baseline := encode(t, build(t, d, a))
 	// Reverse each independently: matching analysis to discovery must use identity.
@@ -297,6 +302,7 @@ func checkSamplePlan(t *testing.T, sample string) *plan.Report {
 }
 
 func TestAC1_ExistingSamplesMatchFullGoldenPlans(t *testing.T) {
+	t.Parallel()
 	for _, sample := range []string{"clean", "mixed", "reported", "collision"} {
 		t.Run(sample, func(t *testing.T) { checkSamplePlan(t, sample) })
 	}
@@ -315,6 +321,7 @@ func singleConversion(t *testing.T, got *plan.Report) *plan.Conversion {
 }
 
 func TestAC2_UnexportedSuiteUsesCapitalizedGeneratedNames(t *testing.T) {
+	t.Parallel()
 	c := singleConversion(t, checkSamplePlan(t, "unexported"))
 	if c.Fixture.Type != "rewardsFixture" || c.Fixture.Constructor != "newRewardsFixture" {
 		t.Errorf("want rewardsFixture and newRewardsFixture, got %+v", c.Fixture)
@@ -325,6 +332,7 @@ func TestAC2_UnexportedSuiteUsesCapitalizedGeneratedNames(t *testing.T) {
 }
 
 func TestAC3_LifecycleHooksFollowSetupAndCleanupRegistrationOrder(t *testing.T) {
+	t.Parallel()
 	c := singleConversion(t, checkSamplePlan(t, "lifecycle"))
 	want := []string{"SetupSuite", "SetupTest", "BeforeTest", "TearDownSuite", "TearDownTest", "AfterTest"}
 	if len(c.Hooks) != len(want) {
@@ -342,6 +350,7 @@ func TestAC3_LifecycleHooksFollowSetupAndCleanupRegistrationOrder(t *testing.T) 
 }
 
 func TestAC4_SubtestHookAndOrdinaryNameCollisionStayUnchanged(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ sample, reason string }{
 		{"subtesthook", "subtest-hook"},
 		{"ordinarycollision", "collision"},
@@ -375,6 +384,7 @@ func TestAC4_SubtestHookAndOrdinaryNameCollisionStayUnchanged(t *testing.T) {
 }
 
 func TestAC5_InternalAndExternalPackagesShareNewFileCollision(t *testing.T) {
+	t.Parallel()
 	got := checkSamplePlan(t, "packagecollision")
 	if len(got.Files) != 2 || got.Files[0].Package == got.Files[1].Package {
 		t.Fatalf("want files in distinct p and p_test packages, got %+v", got.Files)
