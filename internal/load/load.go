@@ -6,6 +6,9 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"go/version"
+	"os/exec"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -34,6 +37,13 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 	for _, pattern := range patterns {
 		if strings.HasPrefix(pattern, "-") {
 			return nil, fmt.Errorf("load packages: flags go before patterns: %q", pattern)
+		}
+	}
+	goenv := exec.CommandContext(ctx, "go", "env", "GOVERSION")
+	goenv.Dir = dir
+	if out, err := goenv.Output(); err == nil {
+		if err := checkToolchain(strings.TrimSpace(string(out)), runtime.Version()); err != nil {
+			return nil, fmt.Errorf("load packages: %w", err)
 		}
 	}
 	loaded, err := packages.Load(&packages.Config{
@@ -89,4 +99,17 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 // no user declarations.
 func testMain(p *packages.Package) bool {
 	return strings.HasSuffix(p.PkgPath, ".test") && p.Name == "main"
+}
+
+// checkToolchain rejects a target whose Go language version is newer than the
+// one unsuite was built with: the type checker and export-data reader inside
+// unsuite cannot read newer language features, and fail with internal errors.
+func checkToolchain(target, built string) error {
+	if !version.IsValid(target) || !version.IsValid(built) {
+		return nil
+	}
+	if version.Compare(version.Lang(target), version.Lang(built)) <= 0 {
+		return nil
+	}
+	return fmt.Errorf("this module builds with %s, but unsuite was built with %s and cannot read newer Go; rebuild unsuite with %s or later, for example GOTOOLCHAIN=%s go install github.com/mchau/unsuite/cmd/unsuite@latest", target, built, version.Lang(target), target)
 }
