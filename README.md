@@ -57,9 +57,12 @@ would change code with them fails without writing.
 
 `--verify` checks each changed package with `go vet` and
 `go test -race -shuffle=on -count=<--count>` before anything is written, using
-`-overlay` so the working tree is untouched. Packages that fail are left
-unchanged and listed under `verification`, with the go command output and
-whether the original package fails too.
+`-overlay` so the working tree is untouched. When a test fails only after
+this run made it parallel, it is made sequential again, the package is
+verified once more, and the test is listed under `flaky` with the failing
+`-test.shuffle` seed. Packages that still fail are left unchanged and listed
+under `verification`, with the go command output and whether the original
+package fails too.
 
 Agents: see [docs/agents.md](docs/agents.md) for a snippet to paste into your
 repository's `AGENTS.md`. Contributors: see [AGENTS.md](AGENTS.md).

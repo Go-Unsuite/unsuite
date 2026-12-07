@@ -256,3 +256,38 @@ func TestMigrateParallelizeSubtestsOnlyWithoutHazards(t *testing.T) {
 		t.Errorf("output differs from after.golden:\n%s", got)
 	}
 }
+
+func TestMigrateVerifyKeepsFlakyTestsSequential(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, "../../testdata/migrate/flaky/sample_test.go")
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--parallelize", "--verify", "--write", "--json")
+	requireCode(t, r, 1)
+	var report struct {
+		Verification []any `json:"verification"`
+		Flaky        []struct {
+			Package string   `json:"package"`
+			Tests   []string `json:"tests"`
+			Seed    string   `json:"seed"`
+		} `json:"flaky"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, r.stdout)
+	}
+	if len(report.Verification) != 0 {
+		t.Errorf("a flaky test must not roll back its package: %v", report.Verification)
+	}
+	if len(report.Flaky) != 1 || report.Flaky[0].Package != "." || !reflect.DeepEqual(report.Flaky[0].Tests, []string{"TestOwner"}) || report.Flaky[0].Seed == "" {
+		t.Errorf("unexpected flaky report: %+v", report.Flaky)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "sample_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for test, parallel := range map[string]bool{"TestOwner": false, "TestWriter": true, "TestIndependent": true} {
+		header := "func " + test + "(t *testing.T) {\n"
+		if has := strings.Contains(string(got), header+"\tt.Parallel()"); has != parallel {
+			t.Errorf("%s parallel = %v, want %v:\n%s", test, has, parallel, got)
+		}
+	}
+}

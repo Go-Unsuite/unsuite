@@ -27,7 +27,10 @@ Use `unsuite` to turn testify suites into plain, parallel Go tests. Always use
    `diagnostics`, and packages that failed `go vet` or
    `go test -race -shuffle=on` in `verification`.
 5. **Apply.** `unsuite migrate --write --verify ./...` writes only packages that
-   pass verification. A `verification` entry with `already_failing: true` fails
+   pass verification. Tests listed under `flaky` failed once parallelized and
+   were kept sequential; reproduce with the reported `-test.shuffle` seed and
+   look for shared state the analyzer could not see (files, ports, globals
+   behind interfaces). A `verification` entry with `already_failing: true` fails
    without the migration too; fix that test first.
 6. **Confirm.** Run the package tests and check the test count did not drop.
 

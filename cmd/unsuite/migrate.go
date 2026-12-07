@@ -30,7 +30,19 @@ type migrateReport struct {
 	Diagnostics []rewrite.Diagnostic `json:"diagnostics"`
 	// Verification lists packages left unchanged because --verify failed.
 	Verification []verify.Failure `json:"verification"`
-	Changes      []change         `json:"changes"`
+	// Flaky lists tests that failed only once parallelized; they were made
+	// sequential and the package migrated.
+	Flaky   []flaky  `json:"flaky"`
+	Changes []change `json:"changes"`
+}
+
+// flaky records tests kept sequential because they failed under
+// go test -race -shuffle=on once parallelized. Seed reproduces the failure.
+type flaky struct {
+	Package string   `json:"package"`
+	Tests   []string `json:"tests"`
+	Seed    string   `json:"seed"`
+	Output  string   `json:"output"`
 }
 
 // change is one created or modified file. Diff is a unified diff against the
@@ -90,14 +102,48 @@ func migrate(o options, patterns []string) error {
 		}
 	}
 	failures := []verify.Failure{}
+	flakes := []flaky{}
 	if o.Verify {
-		files := map[string][]byte{}
-		for _, c := range changes {
-			files[c.Path] = result.Files[c.Path]
-		}
-		if failures, err = verify.Packages(ctx, dir, files, o.Count); err != nil {
+		if failures, err = verifyChanges(ctx, dir, result.Files, changes, nil, o.Count); err != nil {
 			return err
 		}
+		// A test that fails only once parallelized loses t.Parallel(), and its
+		// package is verified once more instead of being rolled back.
+		retry := map[string]flaky{}
+		remaining := []verify.Failure{}
+		for _, f := range failures {
+			if f.Step == "test" && !f.AlreadyFailing {
+				if tests := sequentialize(planned, f.Package, failingTests(f.Output)); len(tests) > 0 {
+					seed := ""
+					if m := shuffleSeed.FindStringSubmatch(f.Output); m != nil {
+						seed = m[1]
+					}
+					retry[f.Package] = flaky{Package: f.Package, Tests: tests, Seed: seed, Output: f.Output}
+					continue
+				}
+			}
+			remaining = append(remaining, f)
+		}
+		if len(retry) > 0 {
+			if result, err = rewrite.Apply(sources, planned); err != nil {
+				return fmt.Errorf("migrate: %w", err)
+			}
+			changes = diffs(sources, result.Files)
+			again, err := verifyChanges(ctx, dir, result.Files, changes, retry, o.Count)
+			if err != nil {
+				return err
+			}
+			for _, f := range again {
+				delete(retry, f.Package)
+				remaining = append(remaining, f)
+			}
+			for _, f := range retry {
+				flakes = append(flakes, f)
+			}
+			sort.Slice(flakes, func(i, j int) bool { return flakes[i].Package < flakes[j].Package })
+			sort.Slice(remaining, func(i, j int) bool { return remaining[i].Package < remaining[j].Package })
+		}
+		failures = remaining
 		failed := map[string]bool{}
 		for _, f := range failures {
 			failed[f.Package] = true
@@ -118,17 +164,89 @@ func migrate(o options, patterns []string) error {
 		}
 	}
 	if o.JSON {
-		err = json.NewEncoder(os.Stdout).Encode(migrateReport{Schema: 1, Settings: o, Plan: planned, Diagnostics: result.Diagnostics, Verification: failures, Changes: changes})
+		err = json.NewEncoder(os.Stdout).Encode(migrateReport{Schema: 1, Settings: o, Plan: planned, Diagnostics: result.Diagnostics, Verification: failures, Flaky: flakes, Changes: changes})
 	} else {
-		err = printMigration(o, changes, result.Diagnostics, failures)
+		err = printMigration(o, changes, result.Diagnostics, failures, flakes)
 	}
 	if err != nil {
 		return err
 	}
-	if len(result.Diagnostics) > 0 || len(failures) > 0 || analyzed.HasBlockers() {
+	if len(result.Diagnostics) > 0 || len(failures) > 0 || len(flakes) > 0 || analyzed.HasBlockers() {
 		return errBlockers
 	}
 	return nil
+}
+
+// verifyChanges verifies the changed files, limited to the packages in only
+// when it is not nil.
+func verifyChanges(ctx context.Context, dir string, rewritten map[string][]byte, changes []change, only map[string]flaky, count int) ([]verify.Failure, error) {
+	files := map[string][]byte{}
+	for _, c := range changes {
+		if _, ok := only[path.Dir(c.Path)]; only == nil || ok {
+			files[c.Path] = rewritten[c.Path]
+		}
+	}
+	return verify.Packages(ctx, dir, files, count)
+}
+
+var (
+	failLine    = regexp.MustCompile(`(?m)^\s*--- FAIL: (\S+)`)
+	shuffleSeed = regexp.MustCompile(`-test\.shuffle (\d+)`)
+)
+
+// failingTests returns the top-level names of tests that failed in go test
+// output; a failing subtest counts against its top-level test.
+func failingTests(output string) map[string]bool {
+	names := map[string]bool{}
+	for _, m := range failLine.FindAllStringSubmatch(output, -1) {
+		top, _, _ := strings.Cut(m[1], "/")
+		names[top] = true
+	}
+	return names
+}
+
+// sequentialize turns off t.Parallel() in the plan for the named tests in the
+// package directory, including their subtests, and returns the tests it
+// changed in sorted order. None means the failure was not caused by
+// parallelism this run added.
+func sequentialize(planned *plan.Report, pkg string, names map[string]bool) []string {
+	changed := []string{}
+	for i := range planned.Files {
+		f := &planned.Files[i]
+		if path.Dir(f.Path) != pkg {
+			continue
+		}
+		for _, s := range f.Suites {
+			if s.Conversion == nil {
+				continue
+			}
+			for j := range s.Conversion.Tests {
+				if test := &s.Conversion.Tests[j]; names[test.Name] && test.Parallel {
+					test.Parallel = false
+					changed = append(changed, test.Name)
+				}
+			}
+		}
+		for j := range f.Tests {
+			test := &f.Tests[j]
+			if !names[test.Name] {
+				continue
+			}
+			was := test.Parallel
+			test.Parallel = false
+			for k := range test.Subtests {
+				if sub := &test.Subtests[k]; sub.Parallel {
+					sub.Parallel, sub.Reason = false, "it failed under go test -race -shuffle=on once parallelized"
+					was = true
+				}
+			}
+			if was {
+				changed = append(changed, test.Name)
+			}
+		}
+	}
+	sort.Strings(changed)
+	return changed
 }
 
 // restrict drops suites outside --suite and, without --parallelize, ordinary
@@ -222,7 +340,7 @@ func writeSource(dir, name string, data []byte) error {
 
 // printMigration writes the diff to stdout, so dry-run output can be piped to
 // git apply, and unchanged suites with their reasons to stderr.
-func printMigration(o options, changes []change, diagnostics []rewrite.Diagnostic, failures []verify.Failure) error {
+func printMigration(o options, changes []change, diagnostics []rewrite.Diagnostic, failures []verify.Failure, flakes []flaky) error {
 	var out strings.Builder
 	for _, c := range changes {
 		out.WriteString(c.Diff)
@@ -246,6 +364,9 @@ func printMigration(o options, changes []change, diagnostics []rewrite.Diagnosti
 		for _, line := range strings.Split(strings.TrimRight(f.Output, "\n"), "\n") {
 			fmt.Fprintf(&notes, "  %s\n", line)
 		}
+	}
+	for _, f := range flakes {
+		fmt.Fprintf(&notes, "flaky in package %s: %s failed once parallelized (-test.shuffle %s); kept sequential\n", f.Package, strings.Join(f.Tests, ", "), f.Seed)
 	}
 	if o.Write && len(changes) > 0 {
 		fmt.Fprintf(&notes, "wrote %d files\n", len(changes))
