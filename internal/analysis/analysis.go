@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -116,7 +117,9 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 		analyzeSuiteState(s, add)
 	}
 	graph := newCallGraph(discovered, options)
-	trusted := map[string]bool{}
+	// Generated fixtures are built on these packages, and their assertions are
+	// designed for concurrent tests; analysis still follows them for P001/P002.
+	trusted := map[string]bool{"github.com/stretchr/testify/assert": true, "github.com/stretchr/testify/require": true, "github.com/stretchr/testify/suite": true}
 	for _, path := range options.Trust {
 		trusted[path] = true
 	}
@@ -189,7 +192,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 				}
 				add(id, "blocks-parallel", suite, test, reached.Position, "calls "+name+"("+argument+")"+route, fix)
 			}
-			if !graph.analyzed[path] && !graph.isStandard(path) && !trusted[path] {
+			if !graph.analyzed[path] && !graph.isStandard(path) && !trusted[path] && !trusted[reached.Through] {
 				add("P007", "warning", suite, test, reached.Position, "calls package "+strconv.Quote(path)+" which was not analyzed and may touch global state"+reached.Unavailable+route, "Analyze the package or add its exact import path with --trust after checking its global state use.")
 			}
 		}
@@ -772,17 +775,30 @@ type callGraph struct {
 	unavailable map[string]bool
 	names       map[string]string
 	fallback    bool
+	goroot      string
 }
 type reachedCall struct {
 	model.CallFacts
 	Helpers     []string
 	Unavailable string
 	Callback    string
+	// Through names the outermost unanalyzed package on the route to this
+	// call, so trusting it also covers everything it calls.
+	Through string
 }
 
+// isStandard uses the go command's own rule: a dotless first path element and
+// a directory under GOROOT/src. A memoized stat replaces listing std, which
+// cost seconds per run.
 func (g *callGraph) isStandard(path string) bool {
 	if !g.fallback {
-		return g.standard[path]
+		std, ok := g.standard[path]
+		if !ok {
+			info, err := os.Stat(filepath.Join(g.goroot, "src", filepath.FromSlash(path)))
+			std = !strings.Contains(strings.Split(path, "/")[0], ".") && err == nil && info.IsDir()
+			g.standard[path] = std
+		}
+		return std
 	}
 	for _, prefix := range g.excluded {
 		if path == prefix || strings.HasPrefix(path, prefix+"/") {
@@ -804,15 +820,11 @@ func newCallGraph(report *model.Report, options Options) *callGraph {
 	}
 	// Disable network resolution and cgo, including for the std listing.
 	env := append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "CGO_ENABLED=0", "GOTOOLCHAIN=local")
-	std, err := packages.Load(&packages.Config{Context: ctx, Dir: dir, Env: env, Mode: packages.NeedName}, "std")
-	g.fallback = err != nil || len(std) == 0
-	for _, p := range std {
-		if len(p.Errors) > 0 {
-			g.fallback = true
-		}
-		g.standard[p.PkgPath] = true
-		g.names[p.PkgPath] = p.Name
-	}
+	goenv := exec.CommandContext(ctx, "go", "env", "GOROOT")
+	goenv.Dir, goenv.Env = dir, env
+	out, err := goenv.Output()
+	g.goroot = strings.TrimSpace(string(out))
+	g.fallback = err != nil || g.goroot == ""
 	// The conservative fallback excludes module and replacement paths, including
 	// dotless local module names. A malformed/unreadable go.mod falls back to the
 	// analyzed package paths as well.
@@ -918,7 +930,13 @@ func (g *callGraph) addDependency(p *packages.Package, dir string) {
 			} // Invalid syntax is already a package load error.
 			name := g.names[path]
 			if name == "" {
-				name = filepath.Base(path)
+				// ponytail: last element, skipping a /vN major-version suffix
+				// (math/rand/v2 is rand); std names follow this convention.
+				parts := strings.Split(path, "/")
+				name = parts[len(parts)-1]
+				if len(parts) > 1 && len(name) > 1 && name[0] == 'v' && strings.Trim(name[1:], "0123456789") == "" {
+					name = parts[len(parts)-2]
+				}
 			}
 			if spec.Name != nil {
 				name = spec.Name.Name
@@ -1046,6 +1064,15 @@ func (g *callGraph) reachable(root model.FunctionFacts) []reachedCall {
 	var result []reachedCall
 	var visit func([]model.CallFacts, []string, *reachedCall)
 	var subcalls func([]model.SubtestFacts, []string, *reachedCall)
+	through := func(origin *reachedCall) string {
+		if origin == nil {
+			return ""
+		}
+		if origin.Through != "" {
+			return origin.Through
+		}
+		return origin.Object.Pkg().Path()
+	}
 	subcalls = func(subs []model.SubtestFacts, helpers []string, origin *reachedCall) {
 		for _, sub := range subs {
 			if sub.Unresolved != "" {
@@ -1061,7 +1088,7 @@ func (g *callGraph) reachable(root model.FunctionFacts) []reachedCall {
 	}
 	visit = func(calls []model.CallFacts, helpers []string, origin *reachedCall) {
 		for _, call := range calls {
-			reached := reachedCall{CallFacts: call, Helpers: append([]string(nil), helpers...)}
+			reached := reachedCall{CallFacts: call, Helpers: append([]string(nil), helpers...), Through: through(origin)}
 			if call.Object == nil || call.Object.Pkg() == nil {
 				if origin != nil {
 					origin.Unavailable = "; its calls could not be resolved from source"

@@ -40,7 +40,7 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 		Context: ctx,
 		Dir:     dir,
 		Tests:   true,
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
 	}, patterns...)
 	if err != nil {
 		return nil, fmt.Errorf("load packages: %w", err)
@@ -51,6 +51,14 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 	var diagnostics []string
 	packages.Visit(loaded, nil, func(p *packages.Package) {
 		for _, err := range p.Errors {
+			// Without NeedDeps, go list compiles packages with gc for export data
+			// and reports gc output ("# pkg ...") as a list error. Roots are still
+			// type-checked from source, which accepts bodiless (assembly)
+			// functions, and a dependency that fails to build still surfaces as a
+			// type error on its importer, so the source check is the authority.
+			if err.Kind == packages.ListError && strings.HasPrefix(err.Msg, "# ") {
+				continue
+			}
 			diagnostics = append(diagnostics, err.Error())
 		}
 	})
@@ -64,7 +72,7 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 	result := make([]*Package, 0, len(loaded))
 	for _, p := range loaded {
 		// The generated test executable contains no user declarations.
-		if strings.HasSuffix(p.PkgPath, ".test") && p.Name == "main" {
+		if testMain(p) {
 			continue
 		}
 		result = append(result, &Package{
@@ -75,4 +83,10 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
 	return result, nil
+}
+
+// testMain reports whether p is the generated test executable, which contains
+// no user declarations.
+func testMain(p *packages.Package) bool {
+	return strings.HasSuffix(p.PkgPath, ".test") && p.Name == "main"
 }
