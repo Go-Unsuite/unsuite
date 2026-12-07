@@ -9,7 +9,8 @@
         {
           "name": "TestRewards_X",
           "position": "testdata/plan/ordinarycollision/ordinary_test.go:5:1",
-          "parallel": true
+          "parallel": true,
+          "subtests": []
         }
       ]
     },

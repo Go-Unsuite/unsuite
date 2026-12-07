@@ -23,6 +23,12 @@ func (f *splitFixture) Require() *require.Assertions {
 	return require.New(f.t)
 }
 
-func (f *splitFixture) describe() string { f.t.Helper(); return fmt.Sprintf("%d", 7) }
+func (f *splitFixture) describe() string {
+	f.t.Helper()
+	return fmt.Sprintf("%d", 7)
+}
 
-func TestSplit_Converted(t *testing.T) { f := newSplitFixture(t); f.Equal("7", f.describe()) }
+func TestSplit_Converted(t *testing.T) {
+	f := newSplitFixture(t)
+	f.Equal("7", f.describe())
+}

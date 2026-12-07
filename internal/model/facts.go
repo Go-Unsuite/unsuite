@@ -76,6 +76,9 @@ type SubtestFacts struct {
 	Subtests     []SubtestFacts
 	Unresolved   string
 	SharedWrites []Reference
+	// ParallelHazard says why adding t.Parallel() to this subtest could change
+	// behavior; empty means it is safe as far as the parent is concerned.
+	ParallelHazard string
 }
 
 // Reference identifies an object use at its exact source location.
@@ -125,9 +128,9 @@ func describeCallsSeen(p *load.Package, body *ast.BlockStmt, pos func(token.Pos)
 		}
 		calls = append(calls, CallFacts{Object: obj, Position: pos(call.Pos()), Expression: call})
 		if sel, ok := fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" && testingPointer(p.TypesInfo.TypeOf(sel.X)) && len(call.Args) == 2 {
-			if body := callbackBody(p, call.Args[1], map[types.Object]bool{}); body != nil {
-				sub := SubtestFacts{Name: subtestName(p, call.Args[0]), Position: pos(call.Pos()), Body: body}
-				sub.Calls, sub.Subtests = describeCallsSeen(p, body, pos, seen)
+			if child := callbackBody(p, call.Args[1], map[types.Object]bool{}); child != nil {
+				sub := SubtestFacts{Name: subtestName(p, call.Args[0]), Position: pos(call.Pos()), Body: child, ParallelHazard: parallelHazard(p, body, call.Args[1])}
+				sub.Calls, sub.Subtests = describeCallsSeen(p, child, pos, seen)
 				subs = append(subs, sub)
 				// Inspect the receiver and name without attributing the child body
 				// to the parent. They can themselves contain calls.
@@ -137,7 +140,7 @@ func describeCallsSeen(p *load.Package, body *ast.BlockStmt, pos func(token.Pos)
 				calls = append(calls, nested...)
 				return false
 			}
-			subs = append(subs, SubtestFacts{Name: subtestName(p, call.Args[0]), Position: pos(call.Pos()), Unresolved: types.ExprString(call.Args[1])})
+			subs = append(subs, SubtestFacts{Name: subtestName(p, call.Args[0]), Position: pos(call.Pos()), Unresolved: types.ExprString(call.Args[1]), ParallelHazard: "its callback could not be resolved"})
 			return false
 		}
 		return true

@@ -26,4 +26,7 @@ func (f *groupedFixture) Require() *require.Assertions {
 	return require.New(f.t)
 }
 
-func TestGrouped_Converted(t *testing.T) { f := newGroupedFixture(t); f.True(true) }
+func TestGrouped_Converted(t *testing.T) {
+	f := newGroupedFixture(t)
+	f.True(true)
+}

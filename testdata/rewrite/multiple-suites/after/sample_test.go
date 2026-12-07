@@ -22,7 +22,10 @@ func (f *alphaFixture) Require() *require.Assertions {
 	return require.New(f.t)
 }
 
-func TestAlpha_Converted(t *testing.T) { f := newAlphaFixture(t); f.True(true) }
+func TestAlpha_Converted(t *testing.T) {
+	f := newAlphaFixture(t)
+	f.True(true)
+}
 
 type betaFixture struct {
 	*assert.Assertions
@@ -39,4 +42,7 @@ func (f *betaFixture) Require() *require.Assertions {
 	return require.New(f.t)
 }
 
-func TestBeta_Converted(t *testing.T) { f := newBetaFixture(t); f.True(true) }
+func TestBeta_Converted(t *testing.T) {
+	f := newBetaFixture(t)
+	f.True(true)
+}

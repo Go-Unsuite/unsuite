@@ -24,4 +24,7 @@ func (f *valueFixture) Require() *require.Assertions {
 	return require.New(f.t)
 }
 
-func TestValue_Converted(t *testing.T) { f := newValueFixture(t); helper(f) }
+func TestValue_Converted(t *testing.T) {
+	f := newValueFixture(t)
+	helper(f)
+}

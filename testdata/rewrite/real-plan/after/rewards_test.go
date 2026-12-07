@@ -27,7 +27,10 @@ func (f *rewardsFixture) Require() *require.Assertions {
 	return require.New(f.t)
 }
 
-func (f *rewardsFixture) reward(n int) { f.t.Helper(); f.Balance += n }
+func (f *rewardsFixture) reward(n int) {
+	f.t.Helper()
+	f.Balance += n
+}
 
 func TestRewards_GrantsReward(t *testing.T) {
 	f := newRewardsFixture(t)

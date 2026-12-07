@@ -106,6 +106,18 @@ type Test struct {
 	Name     string         `json:"name"`
 	Position model.Position `json:"position"`
 	Parallel bool           `json:"parallel"`
+	Subtests []Subtest      `json:"subtests"`
+}
+
+// Subtest describes whether to insert t.Parallel in a direct t.Run subtest of
+// an ordinary test, identified by the t.Run call's position. Parallel requires
+// a parallel parent and no hazard; Reason explains a false Parallel.
+// ponytail: direct subtests only (table tests); nested t.Run stays as is.
+type Subtest struct {
+	Name     string         `json:"name"`
+	Position model.Position `json:"position"`
+	Parallel bool           `json:"parallel"`
+	Reason   string         `json:"reason"`
 }
 
 // Build produces a deterministic rewrite plan from discovery and analysis.
@@ -246,8 +258,23 @@ func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error)
 		if blocked(analyzed.Findings, func(f model.Finding) bool { return f.Suite == "" && f.Position.File == t.Position.File }, t.Name) {
 			parallel = false
 		}
+		subtests := []Subtest{}
+		for _, p := range discovered.Packages {
+			for _, fn := range p.Functions {
+				if p.Path != t.Package || fn.Name != t.Name || fn.Position != t.Position {
+					continue
+				}
+				for _, sub := range fn.Subtests {
+					reason := sub.ParallelHazard
+					if reason == "" && !parallel {
+						reason = "the parent test is not eligible for t.Parallel()"
+					}
+					subtests = append(subtests, Subtest{Name: sub.Name, Position: sub.Position, Parallel: reason == "", Reason: reason})
+				}
+			}
+		}
 		f := fileFor(t.Package, t.Position.File)
-		f.Tests = append(f.Tests, Test{Name: t.Name, Position: t.Position, Parallel: parallel})
+		f.Tests = append(f.Tests, Test{Name: t.Name, Position: t.Position, Parallel: parallel, Subtests: subtests})
 	}
 	for _, f := range files {
 		sortJSON(f.Suites)

@@ -69,17 +69,20 @@
         {
           "name": "TestOrdinaryProcess",
           "position": "testdata/plan/mixed/sample_test.go:18:1",
-          "parallel": false
+          "parallel": false,
+          "subtests": []
         },
         {
           "name": "TestOrdinarySafe",
           "position": "testdata/plan/mixed/sample_test.go:16:1",
-          "parallel": true
+          "parallel": true,
+          "subtests": []
         },
         {
           "name": "TestOrdinaryShared",
           "position": "testdata/plan/mixed/sample_test.go:17:1",
-          "parallel": false
+          "parallel": false,
+          "subtests": []
         }
       ]
     }

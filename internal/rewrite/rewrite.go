@@ -122,7 +122,13 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 			}
 		}
 		for _, test := range fp.Tests {
-			if !test.Parallel {
+			wanted := map[[2]int]bool{}
+			for _, sub := range test.Subtests {
+				if sub.Parallel {
+					wanted[[2]int{sub.Position.Line, sub.Position.Column}] = true
+				}
+			}
+			if !test.Parallel && len(wanted) == 0 {
 				continue
 			}
 			f, err := get(fp.Path)
@@ -133,9 +139,37 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 			if fn == nil {
 				return nil, fmt.Errorf("test %s not found in %s", test.Name, fp.Path)
 			}
-			if fn.Body != nil && !startsParallel(fn.Body) {
-				fn.Body.List = append([]dst.Stmt{parallelCall()}, fn.Body.List...)
+			if name := paramName(fn.Type); test.Parallel && fn.Body != nil && name != "" && !startsParallel(fn.Body, name) {
+				prepend(fn.Body, parallelCall(name))
 				f.changed = true
+			}
+			found := 0
+			dst.Inspect(fn, func(n dst.Node) bool {
+				call, ok := n.(*dst.CallExpr)
+				if !ok || len(call.Args) != 2 {
+					return true
+				}
+				original, ok := f.decorator.Map.Ast.Nodes[call]
+				if !ok {
+					return true
+				}
+				at := f.decorator.Fset.Position(original.Pos())
+				if !wanted[[2]int{at.Line, at.Column}] {
+					return true
+				}
+				lit, ok := call.Args[1].(*dst.FuncLit)
+				if !ok {
+					return true
+				}
+				found++
+				if name := paramName(lit.Type); name != "" && !startsParallel(lit.Body, name) {
+					prepend(lit.Body, parallelCall(name))
+					f.changed = true
+				}
+				return true
+			})
+			if found != len(wanted) {
+				return nil, fmt.Errorf("test %s: %d of %d planned subtests not found in %s", test.Name, len(wanted)-found, len(wanted), fp.Path)
 			}
 		}
 	}
@@ -523,7 +557,7 @@ func (f *fixtureType) Require() *require.Assertions {
 		}
 		rewriteBody(m, false, packageNames["testing"])
 		m.fn.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent("f")}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
-		m.fn.Body.List = append([]dst.Stmt{helperCall()}, m.fn.Body.List...)
+		prepend(m.fn.Body, helperCall())
 		m.fn.Decs.Before = dst.EmptyLine
 		m.fn.Decs.After = dst.EmptyLine
 		target.tree.Decls = append(target.tree.Decls, m.fn)
@@ -539,11 +573,11 @@ func (f *fixtureType) Require() *require.Assertions {
 		m.fn.Type.Params = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent("t")}, Type: &dst.StarExpr{X: qualified(packageNames["testing"], "T")}}}}
 		var prefix []dst.Stmt
 		if test.Parallel {
-			if startsParallel(m.fn.Body) {
+			if startsParallel(m.fn.Body, "t") {
 				prefix = append(prefix, m.fn.Body.List[0])
 				m.fn.Body.List = m.fn.Body.List[1:]
 			} else {
-				prefix = append(prefix, parallelCall())
+				prefix = append(prefix, parallelCall("t"))
 			}
 		}
 		prefix = append(prefix, &dst.AssignStmt{Lhs: []dst.Expr{dst.NewIdent("f")}, Tok: token.DEFINE, Rhs: []dst.Expr{&dst.CallExpr{Fun: dst.NewIdent(c.Fixture.Constructor), Args: []dst.Expr{dst.NewIdent("t")}}}})
@@ -557,7 +591,7 @@ func (f *fixtureType) Require() *require.Assertions {
 		if !usesFixture {
 			prefix = append(prefix, &dst.AssignStmt{Lhs: []dst.Expr{dst.NewIdent("_")}, Tok: token.ASSIGN, Rhs: []dst.Expr{dst.NewIdent("f")}})
 		}
-		m.fn.Body.List = append(prefix, m.fn.Body.List...)
+		prepend(m.fn.Body, prefix...)
 		m.fn.Decs.Before = dst.EmptyLine
 		m.fn.Decs.After = dst.EmptyLine
 		target.tree.Decls = append(target.tree.Decls, m.fn)
@@ -618,10 +652,38 @@ func selector(x dst.Expr, name string) *dst.SelectorExpr {
 func helperCall() dst.Stmt {
 	return &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(selector(dst.NewIdent("f"), "t"), "Helper")}}
 }
-func parallelCall() dst.Stmt {
-	return &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(dst.NewIdent("t"), "Parallel")}}
+
+// prepend inserts statements at the start of body and puts every statement on
+// its own line, so a one-line body such as { s.Shared = 2 } does not become
+// { t.Parallel(); f := newFixture(t); f.Shared = 2 }.
+func prepend(body *dst.BlockStmt, stmts ...dst.Stmt) {
+	body.List = append(stmts, body.List...)
+	for _, stmt := range body.List {
+		if decs := stmt.Decorations(); decs.Before == dst.None {
+			decs.Before = dst.NewLine
+		}
+	}
+	if last := body.List[len(body.List)-1].Decorations(); last.After == dst.None {
+		last.After = dst.NewLine
+	}
 }
-func startsParallel(body *dst.BlockStmt) bool {
+
+func parallelCall(t string) dst.Stmt {
+	return &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(dst.NewIdent(t), "Parallel")}}
+}
+
+// paramName is the name of a test function's *testing.T parameter, or "" when
+// it is unnamed and so cannot be called.
+func paramName(ft *dst.FuncType) string {
+	if ft.Params == nil || len(ft.Params.List) == 0 || len(ft.Params.List[0].Names) == 0 {
+		return ""
+	}
+	if name := ft.Params.List[0].Names[0].Name; name != "_" {
+		return name
+	}
+	return ""
+}
+func startsParallel(body *dst.BlockStmt, t string) bool {
 	if body == nil || len(body.List) == 0 {
 		return false
 	}
@@ -638,7 +700,7 @@ func startsParallel(body *dst.BlockStmt) bool {
 		return false
 	}
 	id, ok := sel.X.(*dst.Ident)
-	return ok && id.Name == "t" && len(call.Args) == 0
+	return ok && id.Name == t && len(call.Args) == 0
 }
 func hasReturn(body *dst.BlockStmt) bool {
 	found := false
