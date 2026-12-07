@@ -1,7 +1,5 @@
 package sample
 
-import (
-	"strings"
-)
+import "strings"
 
 func unrelated() string { return strings.ToUpper("keep") }

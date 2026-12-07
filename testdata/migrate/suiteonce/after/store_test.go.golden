@@ -1,0 +1,73 @@
+package suiteonce
+
+import (
+	"os"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// StoreSuite shares one store across its tests.
+type storeFixture struct {
+	*assert.Assertions
+	t    *testing.T
+	db   *store
+	seen int
+}
+
+var storeShared struct {
+	once    sync.Once
+	fixture *storeFixture
+}
+
+// SetupTest resets per-test state.
+func newStoreFixture(t *testing.T) *storeFixture {
+	t.Helper()
+	storeShared.once.Do(func() {
+		f := &storeFixture{Assertions: assert.New(t), t: t}
+		// SetupSuite opens the shared store.
+		db, err := open()
+		f.Require().NoError(err)
+		f.db = db
+		f.t.Log("store opened")
+		storeShared.fixture = f
+	})
+	if storeShared.fixture == nil {
+		t.Fatal("SetupSuite failed in an earlier test")
+	}
+	f := new(storeFixture)
+	*f = *storeShared.fixture
+	f.Assertions, f.t = assert.New(t), t
+	f.seen = 0
+	return f
+}
+
+func (f *storeFixture) Require() *require.Assertions {
+	return require.New(f.t)
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if f := storeShared.fixture; f != nil {
+		// TearDownSuite closes the shared store.
+		_ = f.db.Close()
+	}
+	os.Exit(code)
+}
+
+func TestStore_Open(t *testing.T) {
+	t.Parallel()
+	f := newStoreFixture(t)
+	f.False(f.db.closed)
+	f.seen++
+	f.Equal(1, f.seen)
+}
+
+func TestStore_StillOpen(t *testing.T) {
+	t.Parallel()
+	f := newStoreFixture(t)
+	f.NotNil(f.db)
+	f.Zero(f.seen)
+}

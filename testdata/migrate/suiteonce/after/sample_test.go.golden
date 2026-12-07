@@ -1,0 +1,15 @@
+package suiteonce
+
+import "errors"
+
+type store struct{ closed bool }
+
+func open() (*store, error) { return &store{}, nil }
+
+func (s *store) Close() error {
+	if s.closed {
+		return errors.New("closed twice")
+	}
+	s.closed = true
+	return nil
+}

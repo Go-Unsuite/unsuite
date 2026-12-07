@@ -3,6 +3,7 @@ package plan
 import (
 	"encoding/json"
 	"errors"
+	"go/ast"
 	"path"
 	"sort"
 	"strings"
@@ -68,6 +69,9 @@ type Conversion struct {
 	Helpers         []model.Method `json:"helpers"`
 	Tests           []SuiteTest    `json:"tests"`
 	EntryPoints     []model.Test   `json:"entry_points"`
+	// SuiteSetupPerTest explains why SetupSuite (and TearDownSuite) run for
+	// every test instead of once; empty when they run once or are absent.
+	SuiteSetupPerTest string `json:"suite_setup_per_test,omitempty"`
 }
 
 // Fixture describes per-test state and its constructor. Fields excludes the
@@ -76,6 +80,10 @@ type Fixture struct {
 	Type        string        `json:"type"`
 	Constructor string        `json:"constructor"`
 	Fields      []model.Field `json:"fields"`
+	// Shared names the package variable holding the fixture SetupSuite builds
+	// once; each test's fixture starts as a copy of it. Empty when SetupSuite
+	// is absent or runs per test.
+	Shared string `json:"shared,omitempty"`
 }
 
 // Hook maps an original lifecycle method to its destination in the new tests.
@@ -90,6 +98,11 @@ type HookTarget string
 const (
 	FixtureConstructor HookTarget = "fixture_constructor"
 	Cleanup            HookTarget = "t.Cleanup"
+	// SuiteOnce runs SetupSuite once, under the first test's t, into the
+	// fixture named by Fixture.Shared.
+	SuiteOnce HookTarget = "suite_once"
+	// TestMain runs TearDownSuite once after all tests, in a generated TestMain.
+	TestMain HookTarget = "test_main"
 )
 
 // SuiteTest describes a suite method rewritten as a top-level test.
@@ -152,21 +165,6 @@ func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error)
 		}
 		return files[key]
 	}
-	// Reserve all generated names before deciding which suites can convert.
-	names := map[string][]identity{}
-	conversions := map[identity]*Conversion{}
-	for id, s := range suites {
-		c := conversion(s)
-		conversions[id] = c
-		reserved := []string{"file:" + c.NewFile, "symbol:" + c.Fixture.Type, "symbol:" + c.Fixture.Constructor}
-		for _, t := range c.Tests {
-			reserved = append(reserved, "symbol:"+t.Name)
-		}
-		for _, name := range reserved {
-			key := path.Dir(s.Position.File) + ":" + name
-			names[key] = append(names[key], id)
-		}
-	}
 	// Existing declarations and files must not be overwritten. Package facts
 	// include names beyond ordinary tests (types, variables and functions).
 	existing := map[string]bool{}
@@ -188,6 +186,88 @@ func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error)
 	for _, t := range discovered.Tests {
 		existing[path.Dir(t.Position.File)+":file:"+t.Position.File] = true
 		existing[path.Dir(t.Position.File)+":symbol:"+t.Name] = true
+	}
+	// SetupSuite runs once per package when its body allows it. A paired
+	// TearDownSuite then moves to TestMain, which a test binary has at most
+	// one of, so the first eligible suite in a directory gets it.
+	type lifecycle struct {
+		once, testMain bool
+		reason         string
+	}
+	lifecycles := map[identity]lifecycle{}
+	testMainOwner := map[string]identity{}
+	ids := make([]identity, 0, len(suites))
+	for id := range suites {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := ids[i].pos, ids[j].pos
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		return a.Column < b.Column
+	})
+	for _, id := range ids {
+		s := suites[id]
+		hooks := map[string]bool{}
+		for _, h := range s.Hooks {
+			hooks[h.Name] = true
+		}
+		if !hooks["SetupSuite"] {
+			continue
+		}
+		l := lifecycle{reason: suiteHookHazard(discovered, s, method(discovered, s, "SetupSuite"), false, map[*ast.FuncDecl]bool{})}
+		if l.reason == "" && hooks["TearDownSuite"] {
+			dir := path.Dir(s.Position.File)
+			_, taken := testMainOwner[dir]
+			switch l.reason = suiteHookHazard(discovered, s, method(discovered, s, "TearDownSuite"), true, map[*ast.FuncDecl]bool{}); {
+			case l.reason != "":
+			case existing[dir+":symbol:TestMain"]:
+				l.reason = "the package already declares TestMain, where TearDownSuite would go"
+			case taken:
+				l.reason = "another suite in this package already moves its TearDownSuite to TestMain"
+			default:
+				testMainOwner[dir] = id
+				l.testMain = true
+			}
+		}
+		l.once = l.reason == ""
+		lifecycles[id] = l
+	}
+	// Reserve all generated names before deciding which suites can convert.
+	names := map[string][]identity{}
+	conversions := map[identity]*Conversion{}
+	for id, s := range suites {
+		c := conversion(s)
+		if l, ok := lifecycles[id]; ok {
+			c.SuiteSetupPerTest = l.reason
+			if l.once {
+				c.Fixture.Shared = strings.TrimSuffix(c.Fixture.Type, "Fixture") + "Shared"
+				for i := range c.Hooks {
+					switch c.Hooks[i].Method.Name {
+					case "SetupSuite":
+						c.Hooks[i].Target = SuiteOnce
+					case "TearDownSuite":
+						c.Hooks[i].Target = TestMain
+					}
+				}
+			}
+		}
+		conversions[id] = c
+		reserved := []string{"file:" + c.NewFile, "symbol:" + c.Fixture.Type, "symbol:" + c.Fixture.Constructor}
+		if c.Fixture.Shared != "" {
+			reserved = append(reserved, "symbol:"+c.Fixture.Shared)
+		}
+		for _, t := range c.Tests {
+			reserved = append(reserved, "symbol:"+t.Name)
+		}
+		for _, name := range reserved {
+			key := path.Dir(s.Position.File) + ":" + name
+			names[key] = append(names[key], id)
+		}
 	}
 	collisions := map[identity]bool{}
 	for key, owners := range names {

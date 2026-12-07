@@ -15,7 +15,8 @@
             "fixture": {
               "type": "lifecycleFixture",
               "constructor": "newLifecycleFixture",
-              "fields": []
+              "fields": [],
+              "shared": "lifecycleShared"
             },
             "hooks": [
               {
@@ -26,7 +27,7 @@
                   "writes": null,
                   "calls": null
                 },
-                "target": "fixture_constructor"
+                "target": "suite_once"
               },
               {
                 "method": {
@@ -56,7 +57,7 @@
                   "writes": null,
                   "calls": null
                 },
-                "target": "t.Cleanup"
+                "target": "test_main"
               },
               {
                 "method": {

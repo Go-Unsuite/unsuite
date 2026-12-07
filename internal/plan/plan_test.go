@@ -338,14 +338,16 @@ func TestAC3_LifecycleHooksFollowSetupAndCleanupRegistrationOrder(t *testing.T) 
 	if len(c.Hooks) != len(want) {
 		t.Fatalf("want six lifecycle hooks, got %+v", c.Hooks)
 	}
+	// Suite hooks run once: SetupSuite into the shared fixture, TearDownSuite
+	// in TestMain. Per-test hooks stay in the constructor and t.Cleanup.
+	targets := []plan.HookTarget{plan.SuiteOnce, plan.FixtureConstructor, plan.FixtureConstructor, plan.TestMain, plan.Cleanup, plan.Cleanup}
 	for i, name := range want {
-		target := plan.FixtureConstructor
-		if i >= 3 {
-			target = plan.Cleanup
+		if h := c.Hooks[i]; h.Method.Name != name || h.Target != targets[i] {
+			t.Errorf("hook %d = %+v, want %s targeting %s", i, h, name, targets[i])
 		}
-		if h := c.Hooks[i]; h.Method.Name != name || h.Target != target {
-			t.Errorf("hook %d = %+v, want %s targeting %s", i, h, name, target)
-		}
+	}
+	if c.Fixture.Shared != "lifecycleShared" || c.SuiteSetupPerTest != "" {
+		t.Errorf("shared = %q, per-test reason = %q; want lifecycleShared and none", c.Fixture.Shared, c.SuiteSetupPerTest)
 	}
 }
 

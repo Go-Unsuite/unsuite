@@ -10,7 +10,9 @@ ordinary tests stay in their original files. Each suite has `name`, `position`,
 `action` (`convert` or `unchanged`), and `reasons`. A reason has `code`, `message`,
 and optionally the complete original analysis `finding`. Unchanged suites omit
 `conversion`. Report findings, unsupported subtest hooks, missing convertible
-analysis, and naming collisions leave a suite unchanged.
+analysis, and naming collisions leave a suite unchanged. `migrate` also leaves a
+suite unchanged, with reason code `rewrite`, when the rewriter rejects it (for
+example a hook declaring `f`, the generated fixture variable).
 
 A conversion has:
 
@@ -19,14 +21,29 @@ A conversion has:
 - `rewrite_original`: present and true when `new_file` equals the original file.
   This rewrites only the suite declarations in place, preserving other code.
   Otherwise only the suite code moves to the destination.
-- `fixture`: `type`, `constructor`, and carried-over `fields`. The embedded
-  testify `suite.Suite` is excluded. RewardsSuite and rewardsSuite both produce
-  `rewardsFixture` and `newRewardsFixture`.
-- `hooks`: objects with the original `method` and `target`. Constructor hooks
-  target `fixture_constructor`, in SetupSuite, SetupTest, BeforeTest order.
-  Cleanup hooks target `t.Cleanup`, in registration order TearDownSuite,
-  TearDownTest, AfterTest, so execution is AfterTest, TearDownTest, TearDownSuite.
-  SetupSubTest and TearDownSubTest require manual conversion.
+- `fixture`: `type`, `constructor`, carried-over `fields`, and `shared` when
+  SetupSuite runs once. The embedded testify `suite.Suite` is excluded.
+  RewardsSuite and rewardsSuite both produce `rewardsFixture`,
+  `newRewardsFixture`, and `rewardsShared`.
+- `hooks`: objects with the original `method` and `target`, in SetupSuite,
+  SetupTest, BeforeTest, TearDownSuite, TearDownTest, AfterTest order.
+  - SetupSuite targets `suite_once`: it runs once, under the first test's `t`,
+    into the package variable named by `fixture.shared`, and every test's
+    fixture starts as a copy of it. If it fails, later tests fail with
+    "SetupSuite failed in an earlier test". A paired TearDownSuite targets
+    `test_main`: it runs in a generated `TestMain` after all tests.
+  - SetupSuite runs once only when its body (and the suite helpers it calls)
+    uses the suite's `T()` just to log, fail or skip, since anything else
+    (`TempDir`, `Cleanup`, `Context`, passing `T()` on) would end with the first
+    test; and, with TearDownSuite, when TearDownSuite uses only suite fields
+    (no assertions or helpers, as no test is left to report) and the package
+    has no `TestMain` and no other suite already moving teardown there.
+    Otherwise both hooks run per test as below, and
+    `suite_setup_per_test` gives the reason.
+  - Other constructor hooks target `fixture_constructor`. Cleanup hooks target
+    `t.Cleanup`, in registration order TearDownSuite, TearDownTest, AfterTest,
+    so execution is AfterTest, TearDownTest, TearDownSuite.
+  - SetupSubTest and TearDownSubTest require manual conversion.
 - `helpers`: original methods that become fixture methods.
 - `tests`: objects with the original `method`, generated `name`, and `parallel`.
   Names are `Test<CapitalizedStem>_<CapitalizedMethod>` after removing the

@@ -55,6 +55,11 @@ into them (and the packages they call) do not raise P007.
 `--style=functions` and `--assert=stdlib` are not implemented yet; a run that
 would change code with them fails without writing.
 
+`SetupSuite` runs once per package through `sync.Once`, and `TearDownSuite`
+moves to a generated `TestMain`, when their bodies allow it; otherwise both run
+per test and the plan's `suite_setup_per_test` says why (see
+`docs/plan-schema.md`).
+
 `--verify` checks each changed package with `go vet` and
 `go test -race -shuffle=on -count=<--count>` before anything is written, using
 `-overlay` so the working tree is untouched. When a test fails only after

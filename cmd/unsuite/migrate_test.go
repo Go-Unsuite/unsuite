@@ -291,3 +291,89 @@ func TestMigrateVerifyKeepsFlakyTestsSequential(t *testing.T) {
 		}
 	}
 }
+
+func TestMigrateSuiteSetupRunsOnceAndTearDownInTestMain(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, "../../testdata/migrate/suiteonce/sample_test.go")
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify")
+	requireCode(t, r, 0)
+	for _, name := range []string{"store_test.go", "sample_test.go"} {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.ReadFile(filepath.Join("../../testdata/migrate/suiteonce/after", name+".golden"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("%s differs from golden:\n%s", name, got)
+		}
+	}
+}
+
+func TestMigrateSuiteSetupFallsBackPerTestWithReasons(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, "../../testdata/migrate/suitepertest/sample_test.go")
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify", "--json")
+	requireCode(t, r, 1) // ShadowSuite stays unchanged
+	var report struct {
+		Plan struct {
+			Files []struct {
+				Suites []struct {
+					Name    string `json:"name"`
+					Action  string `json:"action"`
+					Reasons []struct {
+						Code string `json:"code"`
+					} `json:"reasons"`
+					Conversion *struct {
+						Fixture struct {
+							Shared string `json:"shared"`
+						} `json:"fixture"`
+						PerTest string `json:"suite_setup_per_test"`
+					} `json:"conversion"`
+				} `json:"suites"`
+			} `json:"files"`
+		} `json:"plan"`
+		Verification []any `json:"verification"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, r.stdout)
+	}
+	if len(report.Verification) != 0 {
+		t.Errorf("converted packages must pass verification: %v", report.Verification)
+	}
+	want := map[string]string{
+		"TempSuite":    "s.T()",
+		"CheckedSuite": "TearDownSuite uses s.Equal",
+		"ClosedSuite":  "already declares TestMain",
+	}
+	seen := 0
+	for _, s := range report.Plan.Files[0].Suites {
+		switch {
+		case s.Name == "ShadowSuite":
+			if s.Action != "unchanged" || len(s.Reasons) != 1 || s.Reasons[0].Code != "rewrite" {
+				t.Errorf("ShadowSuite must stay unchanged for a rewrite reason: %+v", s)
+			}
+		case s.Name == "OnceSuite":
+			if s.Conversion == nil || s.Conversion.Fixture.Shared != "onceShared" || s.Conversion.PerTest != "" {
+				t.Errorf("OnceSuite setup must run once: %+v", s.Conversion)
+			}
+		case want[s.Name] != "":
+			if s.Conversion == nil || s.Conversion.Fixture.Shared != "" || !strings.Contains(s.Conversion.PerTest, want[s.Name]) {
+				t.Errorf("%s must run setup per test because %q: %+v", s.Name, want[s.Name], s.Conversion)
+			}
+		default:
+			continue
+		}
+		seen++
+	}
+	if seen != 5 {
+		t.Errorf("checked %d of 5 suites", seen)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shadow_test.go")); !os.IsNotExist(err) {
+		t.Error("an unchanged suite must not get a new file")
+	}
+}

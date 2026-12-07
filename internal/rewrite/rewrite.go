@@ -26,6 +26,19 @@ type Result struct {
 	Diagnostics []Diagnostic
 }
 
+// SuiteError reports a planned suite the rewriter cannot convert safely, such
+// as a hook body using a name the fixture reserves. The caller can leave that
+// suite unchanged and apply the plan again; Apply never mutates its inputs.
+type SuiteError struct {
+	Package  string
+	Suite    string
+	Position model.Position
+	Err      error
+}
+
+func (e *SuiteError) Error() string { return "suite " + e.Suite + ": " + e.Err.Error() }
+func (e *SuiteError) Unwrap() error { return e.Err }
+
 // Diagnostic contains only the plan's reasons for leaving a suite unchanged.
 type Diagnostic struct {
 	Package  string         `json:"package"`
@@ -118,7 +131,7 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 				return nil, err
 			}
 			if err := convertSuite(files, get, origin, fp.Path, suite); err != nil {
-				return nil, fmt.Errorf("suite %s: %w", suite.Name, err)
+				return nil, &SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position, Err: err}
 			}
 		}
 		for _, test := range fp.Tests {
@@ -291,8 +304,13 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 		if err := loadMethod(h.Method); err != nil {
 			return err
 		}
-		if h.Target != plan.Cleanup && h.Target != plan.FixtureConstructor {
+		switch h.Target {
+		case plan.Cleanup, plan.FixtureConstructor, plan.SuiteOnce, plan.TestMain:
+		default:
 			return fmt.Errorf("unsupported hook target %q", h.Target)
+		}
+		if (h.Target == plan.SuiteOnce || h.Target == plan.TestMain) && c.Fixture.Shared == "" {
+			return fmt.Errorf("hook %s targets %s without a shared fixture", h.Method.Name, h.Target)
 		}
 	}
 	for _, h := range c.Helpers {
@@ -378,7 +396,7 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 	}
 	for _, h := range c.Hooks {
 		m := methods[h.Method.Name]
-		if h.Target == plan.FixtureConstructor && hasReturn(m.fn.Body) {
+		if (h.Target == plan.FixtureConstructor || h.Target == plan.SuiteOnce) && hasReturn(m.fn.Body) {
 			return fmt.Errorf("hook %s returns before cleanup registration", h.Method.Name)
 		}
 	}
@@ -413,7 +431,7 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 			}
 		}
 	}
-	packageNames := map[string]string{"testing": "testing", "assert": "assert", "require": "require"}
+	packageNames := map[string]string{"testing": "testing", "assert": "assert", "require": "require", "sync": "sync", "os": "os"}
 	knownPaths := map[string]string{"testing": "testing", "github.com/stretchr/testify/assert": "assert", "github.com/stretchr/testify/require": "require"}
 	seenAliases := map[string]string{}
 	for _, f := range append([]*sourceFile{target}, contributors...) {
@@ -438,7 +456,7 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 			}
 		}
 	}
-	scaffold, err := decorator.Parse(`package fixture
+	template := `package fixture
 func constructor(t *testing.T) *fixtureType {
  t.Helper()
  f := &fixtureType{Assertions: assert.New(t), t: t}
@@ -447,7 +465,41 @@ func constructor(t *testing.T) *fixtureType {
 func (f *fixtureType) Require() *require.Assertions {
  return require.New(f.t)
 }
-`)
+`
+	if c.Fixture.Shared != "" {
+		// SetupSuite runs once under the first test's t; a require failure
+		// there leaves the shared fixture nil, which fails every later test.
+		template = `package fixture
+func constructor(t *testing.T) *fixtureType {
+ t.Helper()
+ sharedVar.once.Do(func() {
+  f := &fixtureType{Assertions: assert.New(t), t: t}
+  sharedVar.fixture = f
+ })
+ if sharedVar.fixture == nil {
+  t.Fatal("SetupSuite failed in an earlier test")
+ }
+ f := new(fixtureType)
+ *f = *sharedVar.fixture
+ f.Assertions, f.t = assert.New(t), t
+ return f
+}
+func (f *fixtureType) Require() *require.Assertions {
+ return require.New(f.t)
+}
+var sharedVar struct {
+ once    sync.Once
+ fixture *fixtureType
+}
+func TestMain(m *testing.M) {
+ code := m.Run()
+ if f := sharedVar.fixture; f != nil {
+ }
+ os.Exit(code)
+}
+`
+	}
+	scaffold, err := decorator.Parse(template)
 	if err != nil {
 		return fmt.Errorf("parse fixture template: %w", err)
 	}
@@ -458,6 +510,8 @@ func (f *fixtureType) Require() *require.Assertions {
 				cur.Replace(dst.NewIdent(c.Fixture.Type))
 			case "constructor":
 				cur.Replace(dst.NewIdent(c.Fixture.Constructor))
+			case "sharedVar":
+				cur.Replace(dst.NewIdent(c.Fixture.Shared))
 			}
 		}
 		return true
@@ -476,7 +530,43 @@ func (f *fixtureType) Require() *require.Assertions {
 	constructor := scaffold.Decls[0].(*dst.FuncDecl)
 	requireMethod := scaffold.Decls[1].(*dst.FuncDecl)
 	var body []dst.Stmt
-	body = append(body, constructor.Body.List[:2]...)
+	last := len(constructor.Body.List) - 1
+	body = append(body, constructor.Body.List[:last]...)
+	var testMain *dst.FuncDecl
+	var sharedVarDecl *dst.GenDecl
+	if c.Fixture.Shared != "" {
+		sharedVarDecl = scaffold.Decls[2].(*dst.GenDecl)
+		testMain = scaffold.Decls[3].(*dst.FuncDecl)
+		once := constructor.Body.List[1].(*dst.ExprStmt).X.(*dst.CallExpr).Args[0].(*dst.FuncLit).Body
+		teardown := testMain.Body.List[1].(*dst.IfStmt).Body
+		hasTestMain := false
+		for _, h := range c.Hooks {
+			m := methods[h.Method.Name]
+			if m.fn.Body == nil || (h.Target != plan.SuiteOnce && h.Target != plan.TestMain) {
+				continue
+			}
+			rewriteBody(m, false, packageNames["testing"])
+			stmts := m.fn.Body.List
+			if len(stmts) > 0 {
+				stmts[0].Decorations().Start = append(append(dst.Decorations{}, m.fn.Decs.Start...), stmts[0].Decorations().Start...)
+			}
+			if h.Target == plan.SuiteOnce {
+				once.List = append(append([]dst.Stmt{once.List[0]}, stmts...), once.List[1])
+			} else {
+				teardown.List = stmts
+				hasTestMain = true
+			}
+		}
+		if !hasTestMain {
+			testMain = nil
+		}
+		sharedVarDecl.Decs.Before = dst.EmptyLine
+		sharedVarDecl.Decs.After = dst.EmptyLine
+		if testMain != nil {
+			testMain.Decs.Before = dst.EmptyLine
+			testMain.Decs.After = dst.EmptyLine
+		}
+	}
 	for _, h := range c.Hooks {
 		if h.Target != plan.FixtureConstructor {
 			continue
@@ -506,7 +596,7 @@ func (f *fixtureType) Require() *require.Assertions {
 		stmt.Decs.Start = append(dst.Decorations{}, m.fn.Decs.Start...)
 		body = append(body, stmt)
 	}
-	constructor.Body.List = append(body, constructor.Body.List[2])
+	constructor.Body.List = append(body, constructor.Body.List[last])
 	constructor.Decs.Before = dst.EmptyLine
 	constructor.Decs.After = dst.EmptyLine
 	requireMethod.Decs.Before = dst.EmptyLine
@@ -549,7 +639,14 @@ func (f *fixtureType) Require() *require.Assertions {
 			m.file.changed = true
 		}
 	}
-	target.tree.Decls = append(target.tree.Decls, generatedType, constructor, requireMethod)
+	target.tree.Decls = append(target.tree.Decls, generatedType)
+	if sharedVarDecl != nil {
+		target.tree.Decls = append(target.tree.Decls, sharedVarDecl)
+	}
+	target.tree.Decls = append(target.tree.Decls, constructor, requireMethod)
+	if testMain != nil {
+		target.tree.Decls = append(target.tree.Decls, testMain)
+	}
 	for _, h := range c.Helpers {
 		m := methods[h.Name]
 		if m.fn.Body == nil {
@@ -622,6 +719,12 @@ func (f *fixtureType) Require() *require.Assertions {
 		target.split = true
 	}
 	addImport(target, &dst.ImportSpec{Path: &dst.BasicLit{Kind: token.STRING, Value: strconv.Quote("testing")}})
+	if sharedVarDecl != nil {
+		addStdImport(target, "sync")
+		if testMain != nil {
+			addStdImport(target, "os")
+		}
+	}
 	for _, p := range []string{"github.com/stretchr/testify/assert", "github.com/stretchr/testify/require"} {
 		addImport(target, &dst.ImportSpec{Path: &dst.BasicLit{Kind: token.STRING, Value: strconv.Quote(p)}})
 	}
@@ -873,6 +976,44 @@ func addImport(f *sourceFile, im *dst.ImportSpec) {
 	}
 	f.tree.Imports = append(f.tree.Imports, im)
 }
+
+// addStdImport adds a standard-library import after the last one already in
+// the import block, so it joins the standard group rather than the testify one.
+func addStdImport(f *sourceFile, importPath string) {
+	quoted := strconv.Quote(importPath)
+	for _, old := range f.tree.Imports {
+		if old.Path.Value == quoted {
+			return
+		}
+	}
+	im := &dst.ImportSpec{Path: &dst.BasicLit{Kind: token.STRING, Value: quoted}}
+	for _, d := range f.tree.Decls {
+		g, ok := d.(*dst.GenDecl)
+		if !ok || g.Tok != token.IMPORT {
+			continue
+		}
+		at := 0
+		for i, sp := range g.Specs {
+			if p, err := strconv.Unquote(sp.(*dst.ImportSpec).Path.Value); err == nil && !strings.Contains(strings.Split(p, "/")[0], ".") {
+				at = i + 1
+			}
+		}
+		im.Decs.Before = dst.NewLine
+		if at > 0 {
+			// Keep a group-ending blank line after the new spec, not before it.
+			prev := g.Specs[at-1].(*dst.ImportSpec)
+			if prev.Decs.After == dst.EmptyLine {
+				prev.Decs.After, im.Decs.After = dst.NewLine, dst.EmptyLine
+			}
+		}
+		g.Specs = append(g.Specs[:at], append([]dst.Spec{im}, g.Specs[at:]...)...)
+		g.Lparen, g.Rparen = true, true
+		f.tree.Imports = append(f.tree.Imports, im)
+		return
+	}
+	addImport(f, im)
+}
+
 func finishImports(f *sourceFile) error {
 	used := map[string]bool{}
 	dst.Inspect(f.tree, func(n dst.Node) bool {
@@ -920,6 +1061,9 @@ func finishImports(f *sourceFile) error {
 			}
 		}
 		g.Specs = specs
+		if len(specs) == 1 && len(g.Decs.Lparen) == 0 && len(specs[0].Decorations().Start) == 0 && len(specs[0].Decorations().End) == 0 {
+			g.Lparen, g.Rparen = false, false
+		}
 		if len(specs) > 0 {
 			decls = append(decls, g)
 		}

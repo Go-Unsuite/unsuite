@@ -84,9 +84,9 @@ func migrate(o options, patterns []string) error {
 	if err != nil {
 		return err
 	}
-	result, err := rewrite.Apply(sources, planned)
+	result, err := apply(sources, planned)
 	if err != nil {
-		return fmt.Errorf("migrate: %w", err)
+		return err
 	}
 	changes := diffs(sources, result.Files)
 	if len(changes) > 0 {
@@ -125,8 +125,8 @@ func migrate(o options, patterns []string) error {
 			remaining = append(remaining, f)
 		}
 		if len(retry) > 0 {
-			if result, err = rewrite.Apply(sources, planned); err != nil {
-				return fmt.Errorf("migrate: %w", err)
+			if result, err = apply(sources, planned); err != nil {
+				return err
 			}
 			changes = diffs(sources, result.Files)
 			again, err := verifyChanges(ctx, dir, result.Files, changes, retry, o.Count)
@@ -175,6 +175,35 @@ func migrate(o options, patterns []string) error {
 		return errBlockers
 	}
 	return nil
+}
+
+// apply rewrites the sources, leaving any suite the rewriter rejects
+// unchanged with its reason instead of failing the whole run.
+func apply(sources map[string][]byte, planned *plan.Report) (*rewrite.Result, error) {
+	for {
+		result, err := rewrite.Apply(sources, planned)
+		var rejected *rewrite.SuiteError
+		if !errors.As(err, &rejected) {
+			if err != nil {
+				return nil, fmt.Errorf("migrate: %w", err)
+			}
+			return result, nil
+		}
+		found := false
+		for i := range planned.Files {
+			for j := range planned.Files[i].Suites {
+				s := &planned.Files[i].Suites[j]
+				if planned.Files[i].Package == rejected.Package && s.Name == rejected.Suite && s.Position == rejected.Position && s.Action == plan.Convert {
+					s.Action, s.Conversion = plan.Unchanged, nil
+					s.Reasons = append(s.Reasons, plan.Reason{Code: "rewrite", Message: rejected.Err.Error()})
+					found = true
+				}
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("migrate: %w", err)
+		}
+	}
 }
 
 // verifyChanges verifies the changed files, limited to the packages in only
