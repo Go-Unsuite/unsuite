@@ -1,0 +1,258 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// migrationRepository copies the module manifest and one sample file into an
+// isolated module root.
+func migrationRepository(t *testing.T, sample string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"../../go.mod", "../../go.sum", sample} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, filepath.Base(name)), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+const rewardsSample = "../../testdata/rewrite/rewards/before/rewards_test.go"
+
+func TestMigrateDryRunPrintsDiffWithoutWriting(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, rewardsSample)
+	before := snapshot(t, dir)
+	r := runUnsuite(t, binary, dir, "0", "migrate")
+	requireCode(t, r, 0)
+	if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+		t.Error("dry run changed files")
+	}
+	for _, want := range []string{"--- a/rewards_test.go", "+++ b/rewards_test.go", "+type rewardsFixture struct {", "+func TestRewards_GrantsReward(t *testing.T) {", "-func TestRewards(t *testing.T) { suite.Run(t, new(RewardsSuite)) }"} {
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("diff lacks %q:\n%s", want, r.stdout)
+		}
+	}
+	// testify and the packages it calls are trusted by default.
+	if !strings.Contains(r.stdout, "+\tt.Parallel()") {
+		t.Errorf("converted test must run in parallel:\n%s", r.stdout)
+	}
+}
+
+func TestMigrateWriteMatchesGolden(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, rewardsSample)
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--write")
+	requireCode(t, r, 0)
+	got, err := os.ReadFile(filepath.Join(dir, "rewards_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("../../testdata/rewrite/rewards/after/rewards_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("written file differs from golden:\n%s", got)
+	}
+	// A second run finds nothing left to migrate.
+	again := runUnsuite(t, binary, dir, "0", "migrate")
+	requireCode(t, again, 0)
+	if again.stdout != "" {
+		t.Errorf("second run must produce no diff, got:\n%s", again.stdout)
+	}
+}
+
+func TestMigrateJSONReportsPlanAndChanges(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	r := runUnsuite(t, binary, migrationRepository(t, rewardsSample), "0", "migrate", "--json")
+	requireCode(t, r, 0)
+	var report struct {
+		Schema   int `json:"schema"`
+		Settings struct {
+			Command string `json:"command"`
+		} `json:"settings"`
+		Plan struct {
+			Files []struct {
+				Suites []struct {
+					Action string `json:"action"`
+				} `json:"suites"`
+			} `json:"files"`
+		} `json:"plan"`
+		Diagnostics []any `json:"diagnostics"`
+		Changes     []struct {
+			Path    string `json:"path"`
+			Created bool   `json:"created"`
+			Diff    string `json:"diff"`
+		} `json:"changes"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, r.stdout)
+	}
+	if report.Schema != 1 || report.Settings.Command != "migrate" || len(report.Diagnostics) != 0 {
+		t.Errorf("unexpected header: %s", r.stdout)
+	}
+	if len(report.Plan.Files) != 1 || len(report.Plan.Files[0].Suites) != 1 || report.Plan.Files[0].Suites[0].Action != "convert" {
+		t.Errorf("plan must convert the one suite: %s", r.stdout)
+	}
+	if len(report.Changes) != 1 || report.Changes[0].Path != "rewards_test.go" || report.Changes[0].Created || !strings.Contains(report.Changes[0].Diff, "+type rewardsFixture struct {") {
+		t.Errorf("unexpected changes: %+v", report.Changes)
+	}
+}
+
+func TestMigrateSuiteFilterSkipsOtherSuites(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	r := runUnsuite(t, binary, migrationRepository(t, rewardsSample), "0", "migrate", "--suite=^Other")
+	requireCode(t, r, 0)
+	if r.stdout != "" {
+		t.Errorf("filtered-out suite must not change:\n%s", r.stdout)
+	}
+	bad := runUnsuite(t, binary, migrationRepository(t, rewardsSample), "0", "migrate", "--suite=(")
+	requireCode(t, bad, 2)
+}
+
+func TestMigrateUnchangedSuiteExitsOne(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, "../../testdata/plan/reported/sample_test.go")
+	before := snapshot(t, dir)
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--write")
+	requireCode(t, r, 1)
+	if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+		t.Error("an unchanged suite must leave files alone")
+	}
+	if !strings.Contains(r.stderr, "unchanged suite") {
+		t.Errorf("stderr must explain the unchanged suite: %q", r.stderr)
+	}
+}
+
+func TestMigrateRefusesUnimplementedSettings(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	for _, flag := range []string{"--style=functions", "--assert=stdlib"} {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+			dir := migrationRepository(t, rewardsSample)
+			before := snapshot(t, dir)
+			r := runUnsuite(t, binary, dir, "0", "migrate", "--write", flag)
+			requireCode(t, r, 2)
+			if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+				t.Error("refused migration changed files")
+			}
+			if !strings.Contains(r.stderr, "not implemented") {
+				t.Errorf("stderr must say the setting is not implemented: %q", r.stderr)
+			}
+		})
+	}
+}
+
+func TestMigrateVerifyWritesOnlyPassingPackages(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	t.Run("passing", func(t *testing.T) {
+		t.Parallel()
+		dir := migrationRepository(t, rewardsSample)
+		r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify")
+		requireCode(t, r, 0)
+		got, err := os.ReadFile(filepath.Join(dir, "rewards_test.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), "func TestRewards_GrantsReward(t *testing.T) {") {
+			t.Errorf("verified package must be written:\n%s", got)
+		}
+	})
+	t.Run("broken by migration", func(t *testing.T) {
+		t.Parallel()
+		dir := migrationRepository(t, "../../testdata/migrate/ordered/sample_test.go")
+		before := snapshot(t, dir)
+		r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify", "--json")
+		requireCode(t, r, 1)
+		if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+			t.Error("a package that fails verification must not be written")
+		}
+		var report struct {
+			Verification []struct {
+				Package        string `json:"package"`
+				Step           string `json:"step"`
+				Output         string `json:"output"`
+				AlreadyFailing bool   `json:"already_failing"`
+			} `json:"verification"`
+			Changes []any `json:"changes"`
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+			t.Fatalf("invalid JSON: %v\n%s", err, r.stdout)
+		}
+		if len(report.Verification) != 1 || report.Verification[0].Package != "." || report.Verification[0].Step != "test" || report.Verification[0].AlreadyFailing || !strings.Contains(report.Verification[0].Output, "TestOrdered_Second") {
+			t.Errorf("unexpected verification: %+v", report.Verification)
+		}
+		if len(report.Changes) != 0 {
+			t.Errorf("rolled-back package must report no changes: %v", report.Changes)
+		}
+	})
+}
+
+func TestMigrateParallelizeAddsParallelOnlyToSafeOrdinaryTests(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	const sample = "../../testdata/migrate/ordinary/sample_test.go"
+	without := runUnsuite(t, binary, migrationRepository(t, sample), "0", "migrate")
+	requireCode(t, without, 1) // P001 on TestEnvironment
+	if without.stdout != "" {
+		t.Errorf("ordinary tests must not change without --parallelize:\n%s", without.stdout)
+	}
+	dir := migrationRepository(t, sample)
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--parallelize", "--write")
+	requireCode(t, r, 1)
+	got, err := os.ReadFile(filepath.Join(dir, "sample_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"func TestSafe(t *testing.T) {\n\tt.Parallel()\n\tif 1+1 != 2 {",
+		"func TestEnvironment(t *testing.T) {\n\t_ = os.Setenv",
+		"func TestAlreadyParallel(t *testing.T) {\n\tt.Parallel()\n}",
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if n := strings.Count(string(got), "t.Parallel()"); n != 2 {
+		t.Errorf("t.Parallel() count = %d, want 2:\n%s", n, got)
+	}
+}
+
+func TestMigrateParallelizeSubtestsOnlyWithoutHazards(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, "../../testdata/migrate/subtests/sample_test.go")
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--parallelize", "--verify", "--write")
+	requireCode(t, r, 1) // P001 on TestEnvironmentChild
+	if strings.Contains(r.stderr, "unchanged package") {
+		t.Fatalf("parallelized subtests must pass verification: %s", r.stderr)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "sample_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("../../testdata/migrate/subtests/after.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("output differs from after.golden:\n%s", got)
+	}
+}

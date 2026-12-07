@@ -6,13 +6,13 @@ require (
 	github.com/Antonboom/testifylint v1.6.4
 	github.com/dave/dst v0.27.3
 	github.com/malikov73/flakylint v0.2.0
+	github.com/pmezard/go-difflib v1.0.0
 	golang.org/x/mod v0.38.0
 	golang.org/x/tools v0.48.0
 )
 
 require (
 	github.com/davecgh/go-spew v1.1.1 // indirect
-	github.com/pmezard/go-difflib v1.0.0 // indirect
 	github.com/stretchr/objx v0.5.2 // indirect
 	github.com/stretchr/testify v1.11.1 // indirect
 	golang.org/x/sync v0.22.0 // indirect

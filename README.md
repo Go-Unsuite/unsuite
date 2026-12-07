@@ -39,3 +39,27 @@ go vet -vettool=/tmp/unsuitevet ./...
 
 Imported-helper diagnostics use a valid caller location in the analysis pass
 and retain the helper's source location in the diagnostic message.
+
+## Migrate
+
+`unsuite migrate [packages]` converts eligible testify suites (default `./...`).
+It prints a unified diff by default; `--write` applies it. `--json` reports the
+settings, rewrite plan, unchanged suites with reasons, and per-file diffs.
+`--suite=<regex>` limits which suites convert, and `--parallelize` also adds
+`t.Parallel()` to eligible ordinary tests and their direct table subtests
+(see `docs/plan-schema.md` for when a subtest qualifies). Exit status is 1 when a suite stays
+unchanged or analysis finds blockers.
+
+testify's assert, require, and suite packages are trusted by default, so calls
+into them (and the packages they call) do not raise P007.
+`--style=functions` and `--assert=stdlib` are not implemented yet; a run that
+would change code with them fails without writing.
+
+`--verify` checks each changed package with `go vet` and
+`go test -race -shuffle=on -count=<--count>` before anything is written, using
+`-overlay` so the working tree is untouched. Packages that fail are left
+unchanged and listed under `verification`, with the go command output and
+whether the original package fails too.
+
+Agents: see [docs/agents.md](docs/agents.md) for a snippet to paste into your
+repository's `AGENTS.md`. Contributors: see [AGENTS.md](AGENTS.md).

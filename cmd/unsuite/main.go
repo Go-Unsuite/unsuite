@@ -31,7 +31,7 @@ type options struct {
 	Style       string   `json:"style"`
 }
 
-const usage = "Usage: unsuite <analyze|migrate> [settings]\n"
+const usage = "Usage: unsuite <analyze|migrate> [settings] [packages]\n"
 
 var errBlockers = errors.New("analysis has blockers")
 
@@ -86,14 +86,9 @@ func execute(args []string) error {
 		}
 		return err
 	}
-	if o.Command == "migrate" && f.NArg() != 0 {
-		return fmt.Errorf("unexpected argument %q", f.Arg(0))
-	}
-	if o.Command == "analyze" {
-		for _, pattern := range f.Args() {
-			if strings.HasPrefix(pattern, "-") {
-				return fmt.Errorf("flags go before patterns: %q", pattern)
-			}
+	for _, pattern := range f.Args() {
+		if strings.HasPrefix(pattern, "-") {
+			return fmt.Errorf("flags go before patterns: %q", pattern)
 		}
 	}
 	given := map[string]bool{}
@@ -153,11 +148,7 @@ func execute(args []string) error {
 		}
 		return nil
 	}
-	if o.JSON {
-		return json.NewEncoder(os.Stdout).Encode(o)
-	}
-	_, err = fmt.Fprintf(os.Stdout, "%s: dry-run=%t write=%t json=%t verify=%t count=%d trust=%v suite=%q parallelize=%t assert=%s style=%s\n", o.Command, o.DryRun, o.Write, o.JSON, o.Verify, o.Count, o.Trust, o.Suite, o.Parallelize, o.Assert, o.Style)
-	return err
+	return migrate(o, f.Args())
 }
 
 func printReport(report *analysis.Report) error {

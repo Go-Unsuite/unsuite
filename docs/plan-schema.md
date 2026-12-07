@@ -34,8 +34,16 @@ A conversion has:
   analysis permits it and no report, error, or blocks-parallel finding applies.
 - `entry_points`: original suite runners to remove from their original files.
 
-Ordinary test plans have `name`, `position`, and `parallel`, using the same
-blocker rule. A blocked test does not prevent conversion of its suite.
+Ordinary test plans have `name`, `position`, `parallel`, and `subtests`, using
+the same blocker rule. A blocked test does not prevent conversion of its suite.
+`subtests` lists the test's direct `t.Run` calls in source order, each with
+`name`, the `position` of the `t.Run` call, `parallel`, and a `reason` that is
+empty exactly when `parallel` is true. A subtest is parallel only when its
+parent is and adding `t.Parallel()` cannot change behavior: the callback is a
+function literal with a named `*testing.T`, the file uses Go 1.22 or later, the
+parent has no `defer`, and the callback neither uses the parent's `t`, writes
+a variable it shares with the parent, nor coordinates with it through a
+channel or a `sync` value. Nested subtests are not parallelized.
 
 Generated file, fixture, constructor, and test names are reserved across suites
 in the same directory, including internal and external test packages. Colliding
