@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// StoreSuite shares one store across its tests.
+// storeFixture shares one store across its tests.
 type storeFixture struct {
 	*assert.Assertions
 	t    *testing.T

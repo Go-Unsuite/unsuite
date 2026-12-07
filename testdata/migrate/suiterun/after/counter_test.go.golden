@@ -1,0 +1,54 @@
+package sample
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type counterFixture struct {
+	*assert.Assertions
+	t     *testing.T
+	count int
+}
+
+func newCounterFixture(t *testing.T) *counterFixture {
+	t.Helper()
+	f := &counterFixture{Assertions: assert.New(t), t: t}
+	f.count = 1
+	return f
+}
+
+func (f *counterFixture) Require() *require.Assertions {
+	return require.New(f.t)
+}
+
+// withT points f at a subtest's t and returns a func that restores the parent's.
+func (f *counterFixture) withT(t *testing.T) func() {
+	assertions, parent := f.Assertions, f.t
+	f.Assertions, f.t = assert.New(t), t
+	return func() { f.Assertions, f.t = assertions, parent }
+}
+
+// inSubtest reports whether the current t belongs to the add subtest.
+func (f *counterFixture) inSubtest() bool {
+	f.t.Helper()
+	return strings.Contains(f.t.Name(), "/add")
+}
+
+func TestCounter_Add(t *testing.T) {
+	t.Parallel()
+	f := newCounterFixture(t)
+	for _, n := range []int{1, 2} {
+		t.Run("add", func(t *testing.T) {
+			defer f.withT(t)()
+			f.count += n
+			f.True(f.inSubtest())
+			f.Assertions.Positive(f.count)
+		})
+	}
+	f.Equal(4, f.count)
+	f.False(f.inSubtest())
+}

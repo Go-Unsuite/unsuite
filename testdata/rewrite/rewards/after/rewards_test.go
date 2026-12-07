@@ -15,7 +15,7 @@ type service struct{}
 
 func (*service) Grant() (int, error) { return 7, nil }
 
-// RewardsSuite exercises rewards.
+// rewardsFixture exercises rewards.
 type rewardsFixture struct {
 	*assert.Assertions
 	t   *testing.T

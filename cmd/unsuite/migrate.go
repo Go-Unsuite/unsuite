@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/mchau/unsuite/internal/analysis"
@@ -45,11 +46,13 @@ type flaky struct {
 	Output  string   `json:"output"`
 }
 
-// change is one created or modified file. Diff is a unified diff against the
-// original, or against /dev/null for a new file.
+// change is one created, modified or deleted file. Diff is a unified diff
+// against the original, from /dev/null for a new file and to /dev/null for a
+// deleted one.
 type change struct {
 	Path    string `json:"path"`
 	Created bool   `json:"created"`
+	Deleted bool   `json:"deleted,omitempty"`
 	Diff    string `json:"diff"`
 }
 
@@ -335,26 +338,45 @@ func diffs(before, after map[string][]byte) []change {
 		if existed && string(old) == string(data) {
 			continue
 		}
-		from := "a/" + name
+		from, to := "a/"+name, "b/"+name
 		if !existed {
 			from = "/dev/null"
 		}
+		if data == nil {
+			to = "/dev/null"
+		}
 		text, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
-			A: difflib.SplitLines(string(old)), B: difflib.SplitLines(string(data)),
-			FromFile: from, ToFile: "b/" + name, Context: 3,
+			A: lines(old), B: lines(data),
+			FromFile: from, ToFile: to, Context: 3,
 		})
 		if err != nil {
 			// GetUnifiedDiffString fails only when writing to its buffer fails.
 			panic(err)
 		}
-		changes = append(changes, change{Path: name, Created: !existed, Diff: text})
+		changes = append(changes, change{Path: name, Created: !existed, Deleted: data == nil, Diff: text})
 	}
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
 	return changes
 }
 
+// lines splits data after each newline. Unlike difflib.SplitLines it adds no
+// empty line at the end, and returns nothing for an empty file.
+func lines(data []byte) []string {
+	l := strings.SplitAfter(string(data), "\n")
+	if l[len(l)-1] == "" {
+		l = l[:len(l)-1]
+	}
+	return l
+}
+
 func writeSource(dir, name string, data []byte) error {
 	target := filepath.Join(dir, filepath.FromSlash(name))
+	if data == nil {
+		if err := os.Remove(target); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+		return nil
+	}
 	mode := fs.FileMode(0o644)
 	if info, err := os.Stat(target); err == nil {
 		mode = info.Mode().Perm()
@@ -398,7 +420,23 @@ func printMigration(o options, changes []change, diagnostics []rewrite.Diagnosti
 		fmt.Fprintf(&notes, "flaky in package %s: %s failed once parallelized (-test.shuffle %s); kept sequential\n", f.Package, strings.Join(f.Tests, ", "), f.Seed)
 	}
 	if o.Write && len(changes) > 0 {
-		fmt.Fprintf(&notes, "wrote %d files\n", len(changes))
+		removed := 0
+		for _, c := range changes {
+			if c.Deleted {
+				removed++
+			}
+		}
+		files := func(n int) string {
+			if n == 1 {
+				return "1 file"
+			}
+			return strconv.Itoa(n) + " files"
+		}
+		if removed == 0 {
+			fmt.Fprintf(&notes, "wrote %s\n", files(len(changes)))
+		} else {
+			fmt.Fprintf(&notes, "wrote %s, removed %s\n", files(len(changes)-removed), files(removed))
+		}
 	}
 	_, err := fmt.Fprint(os.Stderr, notes.String())
 	return err

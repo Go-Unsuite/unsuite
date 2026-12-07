@@ -24,11 +24,12 @@ func TestPackagesReportsOnlyFailingPackagesWithoutTouchingFiles(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	original := map[string][]byte{
-		"go.mod":         []byte("module example.test/v\n\ngo 1.22\n"),
-		"good/a_test.go": source(passing, "good"),
-		"bad/a_test.go":  source(passing, "bad"),
-		"vet/a_test.go":  source(passing, "vet"),
-		"old/a_test.go":  source(failing, "old"),
+		"go.mod":          []byte("module example.test/v\n\ngo 1.22\n"),
+		"good/a_test.go":  source(passing, "good"),
+		"bad/a_test.go":   source(passing, "bad"),
+		"vet/a_test.go":   source(passing, "vet"),
+		"old/a_test.go":   source(failing, "old"),
+		"moved/a_test.go": source(failing, "moved"),
 	}
 	for name, data := range original {
 		p := filepath.Join(root, name)
@@ -45,6 +46,9 @@ func TestPackagesReportsOnlyFailingPackagesWithoutTouchingFiles(t *testing.T) {
 		"bad/a_test.go":  source(failing, "bad"),
 		"vet/a_test.go":  source(badVet, "vet"),
 		"old/a_test.go":  source(failing, "old"),
+		// a_test.go is deleted; keeping it would fail and redeclare TestOK.
+		"moved/a_test.go": nil,
+		"moved/b_test.go": source(passing, "moved"),
 	}
 	failures, err := verify.Packages(context.Background(), root, changed, 1)
 	if err != nil {

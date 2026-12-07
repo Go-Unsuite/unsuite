@@ -47,10 +47,11 @@ It prints a unified diff by default; `--write` applies it. `--json` reports the
 settings, rewrite plan, unchanged suites with reasons, and per-file diffs.
 `--suite=<regex>` limits which suites convert, and `--parallelize` also adds
 `t.Parallel()` to eligible ordinary tests and their direct table subtests
-(see `docs/plan-schema.md` for when a subtest qualifies). Exit status is 1 when a suite stays
+(see `docs/plan-schema.md` for when a subtest qualifies). Exit status is 1
+when a suite stays
 unchanged or analysis finds blockers.
 
-testify's assert, require, and suite packages are trusted by default, so calls
+testify's assert, require, suite, and mock packages are trusted by default, so calls
 into them (and the packages they call) do not raise P007.
 `--style=functions` and `--assert=stdlib` are not implemented yet; a run that
 would change code with them fails without writing.
@@ -59,6 +60,12 @@ would change code with them fails without writing.
 moves to a generated `TestMain`, when their bodies allow it; otherwise both run
 per test and the plan's `suite_setup_per_test` says why (see
 `docs/plan-schema.md`).
+
+Each suite moves to its own file, named after the suite; a source file left
+with only its package clause is removed. `s.Run(name, func() {...})` becomes
+`t.Run` with the fixture pointed at the subtest's `t`, and a test that calls
+`s.SetupTest()` itself keeps `SetupTest` as a fixture method. Mocks from
+`testify/mock` stay in place (see `docs/rules/R005.md`).
 
 `--verify` checks each changed package with `go vet` and
 `go test -race -shuffle=on -count=<--count>` before anything is written, using

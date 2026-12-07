@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// StateSuite keeps a counter.
+// stateFixture keeps a counter.
 type stateFixture struct {
 	*assert.Assertions
 	t     *testing.T

@@ -1,0 +1,56 @@
+package sample
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/suite"
+)
+
+type CounterSuite struct {
+	suite.Suite
+	count int
+}
+
+func (s *CounterSuite) SetupTest() { s.count = 1 }
+
+// inSubtest reports whether the current t belongs to the add subtest.
+func (s *CounterSuite) inSubtest() bool {
+	return strings.Contains(s.T().Name(), "/add")
+}
+
+func (s *CounterSuite) TestAdd() {
+	for _, n := range []int{1, 2} {
+		s.Run("add", func() {
+			s.count += n
+			s.True(s.inSubtest())
+			s.Assert().Positive(s.count)
+		})
+	}
+	s.Equal(4, s.count)
+	s.False(s.inSubtest())
+}
+
+func TestCounter(t *testing.T) { suite.Run(t, new(CounterSuite)) }
+
+// ResetSuite rebuilds its state per subtest by calling SetupTest itself.
+type ResetSuite struct {
+	suite.Suite
+	seen []string
+}
+
+func (s *ResetSuite) SetupTest() {
+	s.seen = []string{s.T().Name()}
+}
+
+func (s *ResetSuite) TestReset() {
+	for _, name := range []string{"a", "b"} {
+		s.Run(name, func() {
+			s.SetupTest()
+			s.Len(s.seen, 1)
+			s.True(strings.HasSuffix(s.seen[0], "/"+name))
+		})
+	}
+}
+
+func TestReset(t *testing.T) { suite.Run(t, new(ResetSuite)) }

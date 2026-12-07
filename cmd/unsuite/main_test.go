@@ -943,7 +943,6 @@ func TestAC3_AnalyzeReportOnlyConstructsRemainUnconverted(t *testing.T) {
 		{"indirecthook", "IndirectSuite", "SetupSuite"},
 		{"hookargument", "HookSuite", "BeforeTest"},
 		{"teardown", "TeardownSuite", "SetupSuite"},
-		{"mock", "MockSuite", "mock"},
 	} {
 		t.Run(tc.sample, func(t *testing.T) {
 			r := analyzeFixture(t, binary, tc.sample, true)
@@ -981,6 +980,53 @@ func TestAC3_AnalyzeReportOnlyConstructsRemainUnconverted(t *testing.T) {
 			requireCode(t, text, 0)
 			if !strings.Contains(strings.ToLower(text.stdout), "report") || !strings.Contains(strings.ToLower(text.stdout), strings.ToLower(tc.reason)) {
 				t.Errorf("text missing report reason: %s", text.stdout)
+			}
+		})
+	}
+}
+
+func TestAnalyzeMocksConvertUnlessSetupSuiteSharesThem(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	type want struct {
+		severity    string
+		convertible bool
+		parallel    bool
+	}
+	for sample, suites := range map[string]map[string]want{
+		"mock":      {"MockSuite": {"warning", true, true}},
+		"mocksuite": {"SharedMockSuite": {"blocks-parallel", true, false}, "OwnMockSuite": {"warning", true, true}},
+	} {
+		t.Run(sample, func(t *testing.T) {
+			t.Parallel()
+			r := analyzeFixture(t, binary, sample, true)
+			report := publicReport(t, r)
+			for name, w := range suites {
+				severity := ""
+				for _, f := range reportObjects(t, report["findings"]) {
+					if reportString(t, f, "rule_id") == "R005" && reportString(t, f, "suite") == name && reportString(t, f, "test") == "" {
+						severity = reportString(t, f, "severity")
+					}
+					if reportString(t, f, "rule_id") == "P007" && strings.Contains(reportString(t, f, "reason"), "testify/mock") {
+						t.Errorf("testify/mock must be trusted by default: %v", f)
+					}
+				}
+				if severity != w.severity {
+					t.Errorf("%s R005 severity = %q, want %q", name, severity, w.severity)
+				}
+				for _, s := range reportObjects(t, report["suites"]) {
+					if reportString(t, s, "name") != name {
+						continue
+					}
+					if reportBool(t, s, "convertible") != w.convertible {
+						t.Errorf("%s convertible = %v, want %v", name, !w.convertible, w.convertible)
+					}
+					for _, test := range reportObjects(t, s["tests"]) {
+						if reportBool(t, test, "can_run_in_parallel") != w.parallel {
+							t.Errorf("%s.%s parallel = %v, want %v", name, reportString(t, test, "name"), !w.parallel, w.parallel)
+						}
+					}
+				}
 			}
 		})
 	}

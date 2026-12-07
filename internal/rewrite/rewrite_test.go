@@ -127,7 +127,7 @@ func applyCase(t *testing.T, name string) *rewrite.Result {
 	if !reflect.DeepEqual(got, again) {
 		t.Error("Apply output is not deterministic")
 	}
-	return got
+	return withoutRemoved(got)
 }
 func diagnosticBytes(t *testing.T, r *rewrite.Result) []byte {
 	t.Helper()
@@ -356,6 +356,20 @@ func regressionPlan(names ...string) *plan.Report {
 	return p
 }
 
+// withoutRemoved drops files the rewrite removed, so a golden after/ tree
+// shows a removed file by omitting it.
+func withoutRemoved(got *rewrite.Result) *rewrite.Result {
+	if got == nil {
+		return nil
+	}
+	for p, b := range got.Files {
+		if b == nil {
+			delete(got.Files, p)
+		}
+	}
+	return got
+}
+
 func applyRegression(t *testing.T, name string, p *plan.Report, wantError string) *rewrite.Result {
 	t.Helper()
 	dir := filepath.Join(root(t), "testdata/rewrite", name, "before")
@@ -383,7 +397,7 @@ func applyRegression(t *testing.T, name string, p *plan.Report, wantError string
 	if !reflect.DeepEqual(got, again) || (err == nil) != (againErr == nil) || (err != nil && err.Error() != againErr.Error()) {
 		t.Fatalf("Apply is not deterministic: second result (%+v, %v)", again, againErr)
 	}
-	return got
+	return withoutRemoved(got)
 }
 
 func checkRegressionGolden(t *testing.T, name string, got *rewrite.Result) {

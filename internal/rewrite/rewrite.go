@@ -20,7 +20,8 @@ import (
 )
 
 // Result contains the complete source set after applying a plan, including
-// unchanged files. Apply never writes files.
+// unchanged files. A nil entry is a file the rewrite emptied down to its package
+// clause, which the caller should delete. Apply never writes files.
 type Result struct {
 	Files       map[string][]byte
 	Diagnostics []Diagnostic
@@ -204,6 +205,9 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 			return nil, fmt.Errorf("restore %s: %w", name, err)
 		}
 		result.Files[name] = out.Bytes()
+		if out.String() == "package "+f.tree.Name.Name+"\n" {
+			result.Files[name] = nil
+		}
 	}
 	sort.Slice(result.Diagnostics, func(i, j int) bool {
 		a, b := result.Diagnostics[i], result.Diagnostics[j]
@@ -380,6 +384,13 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 		}
 		allowed[h.Name] = true
 	}
+	// Tests may call s.SetupTest() when it becomes a fixture method, unless
+	// that method name is already taken.
+	for _, h := range c.Hooks {
+		if h.Method.Name == "SetupTest" && h.Target == plan.FixtureConstructor && !allowed["setupTest"] {
+			allowed["SetupTest"] = true
+		}
+	}
 	ordered := make([]string, 0, len(methods))
 	for name := range methods {
 		ordered = append(ordered, name)
@@ -394,9 +405,39 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 			return err
 		}
 	}
+	// A test that calls s.SetupTest() to reset state (often inside s.Run)
+	// keeps it as a fixture method, which the constructor also calls.
+	callsSetup := false
+	for _, name := range ordered {
+		m := methods[name]
+		refs := receiverReferences(m)
+		dst.Inspect(m.fn, func(n dst.Node) bool {
+			if sel, ok := n.(*dst.SelectorExpr); ok && sel.Sel.Name == "SetupTest" {
+				if id, ok := sel.X.(*dst.Ident); ok && refs[id] {
+					sel.Sel.Name = "setupTest"
+					callsSetup = true
+				}
+			}
+			return true
+		})
+	}
+	// s.Run subtests point the fixture at the subtest's t through withT.
+	usesRun := false
+	for _, name := range ordered {
+		dst.Inspect(methods[name].fn, func(n dst.Node) bool {
+			if call, ok := n.(*dst.CallExpr); ok {
+				if sel, ok := call.Fun.(*dst.SelectorExpr); ok && subtestCall(call, sel) != nil {
+					if id, ok := sel.X.(*dst.Ident); ok && receiverReferences(methods[name])[id] {
+						usesRun = true
+					}
+				}
+			}
+			return !usesRun
+		})
+	}
 	for _, h := range c.Hooks {
 		m := methods[h.Method.Name]
-		if (h.Target == plan.FixtureConstructor || h.Target == plan.SuiteOnce) && hasReturn(m.fn.Body) {
+		if (h.Target == plan.FixtureConstructor || h.Target == plan.SuiteOnce) && hasReturn(m.fn.Body) && !(callsSetup && h.Method.Name == "SetupTest") {
 			return fmt.Errorf("hook %s returns before cleanup registration", h.Method.Name)
 		}
 	}
@@ -465,6 +506,11 @@ func constructor(t *testing.T) *fixtureType {
 func (f *fixtureType) Require() *require.Assertions {
  return require.New(f.t)
 }
+func (f *fixtureType) withT(t *testing.T) func() {
+ assertions, parent := f.Assertions, f.t
+ f.Assertions, f.t = assert.New(t), t
+ return func() { f.Assertions, f.t = assertions, parent }
+}
 `
 	if c.Fixture.Shared != "" {
 		// SetupSuite runs once under the first test's t; a require failure
@@ -496,6 +542,11 @@ func TestMain(m *testing.M) {
  if f := sharedVar.fixture; f != nil {
  }
  os.Exit(code)
+}
+func (f *fixtureType) withT(t *testing.T) func() {
+ assertions, parent := f.Assertions, f.t
+ f.Assertions, f.t = assert.New(t), t
+ return func() { f.Assertions, f.t = assertions, parent }
 }
 `
 	}
@@ -567,6 +618,7 @@ func TestMain(m *testing.M) {
 			testMain.Decs.After = dst.EmptyLine
 		}
 	}
+	var setupMethod *dst.FuncDecl
 	for _, h := range c.Hooks {
 		if h.Target != plan.FixtureConstructor {
 			continue
@@ -576,6 +628,11 @@ func TestMain(m *testing.M) {
 			continue
 		}
 		rewriteBody(m, false, packageNames["testing"])
+		if callsSetup && h.Method.Name == "SetupTest" {
+			setupMethod = m.fn
+			body = append(body, &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(dst.NewIdent("f"), "setupTest")}})
+			continue
+		}
 		if len(constructor.Decs.Start) == 0 {
 			constructor.Decs.Start = append(dst.Decorations{}, m.fn.Decs.Start...)
 		} else if len(m.fn.Body.List) > 0 {
@@ -631,6 +688,15 @@ func TestMain(m *testing.M) {
 	generatedType.Lparen = false
 	generatedType.Rparen = false
 	generatedType.Decs.Before = dst.EmptyLine
+	// A doc comment that starts with the suite name now documents the fixture.
+	for _, decs := range []*dst.Decorations{&generatedType.Decs.Start, &spec.Decs.Start} {
+		for i, line := range *decs {
+			if strings.HasPrefix(line, "// "+s.Name+" ") {
+				(*decs)[i] = "// " + c.Fixture.Type + line[len("// "+s.Name):]
+				break
+			}
+		}
+	}
 	generatedType.Decs.After = dst.EmptyLine
 	for _, name := range ordered {
 		m := methods[name]
@@ -644,6 +710,21 @@ func TestMain(m *testing.M) {
 		target.tree.Decls = append(target.tree.Decls, sharedVarDecl)
 	}
 	target.tree.Decls = append(target.tree.Decls, constructor, requireMethod)
+	if usesRun {
+		withT := scaffold.Decls[len(scaffold.Decls)-1].(*dst.FuncDecl)
+		withT.Decs.Start = dst.Decorations{"// withT points f at a subtest's t and returns a func that restores the parent's."}
+		withT.Decs.Before = dst.EmptyLine
+		withT.Decs.After = dst.EmptyLine
+		target.tree.Decls = append(target.tree.Decls, withT)
+	}
+	if setupMethod != nil {
+		setupMethod.Name = dst.NewIdent("setupTest")
+		setupMethod.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent("f")}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
+		prepend(setupMethod.Body, helperCall())
+		setupMethod.Decs.Before = dst.EmptyLine
+		setupMethod.Decs.After = dst.EmptyLine
+		target.tree.Decls = append(target.tree.Decls, setupMethod)
+	}
 	if testMain != nil {
 		target.tree.Decls = append(target.tree.Decls, testMain)
 	}
@@ -733,7 +814,29 @@ func TestMain(m *testing.M) {
 	return nil
 }
 
-func reserved(name string) bool { return name == "t" || name == "Assertions" || name == "Require" }
+func reserved(name string) bool {
+	return name == "t" || name == "Assertions" || name == "Require" || name == "withT"
+}
+
+// subtestCall returns the callback of a suite s.Run(name, func() {...}) call,
+// given the call and its s.Run selector, or nil for any other form.
+func subtestCall(node dst.Node, sel *dst.SelectorExpr) *dst.FuncLit {
+	call, ok := node.(*dst.CallExpr)
+	if !ok || call.Fun != sel || sel.Sel.Name != "Run" || len(call.Args) != 2 || call.Ellipsis {
+		return nil
+	}
+	lit, ok := call.Args[1].(*dst.FuncLit)
+	if !ok || (lit.Type.Params != nil && len(lit.Type.Params.List) > 0) || (lit.Type.Results != nil && len(lit.Type.Results.List) > 0) {
+		return nil
+	}
+	return lit
+}
+
+// isCallOf reports whether node calls fun with n arguments.
+func isCallOf(node dst.Node, fun dst.Expr, n int) bool {
+	call, ok := node.(*dst.CallExpr)
+	return ok && call.Fun == fun && len(call.Args) == n
+}
 func removeDecl(f *dst.File, decl dst.Decl) {
 	var kept []dst.Decl
 	for _, d := range f.Decls {
@@ -881,7 +984,17 @@ func validateBody(m movedMethod, allowed map[string]bool) error {
 			}
 			problem = fmt.Errorf("method %s uses reserved fixture name %s", m.fn.Name.Name, n.Name)
 		case *dst.SelectorExpr:
-			if id, ok := n.X.(*dst.Ident); ok && refs[id] && !allowed[n.Sel.Name] {
+			id, ok := n.X.(*dst.Ident)
+			if !ok || !refs[id] {
+				return true
+			}
+			if n.Sel.Name == "Run" || n.Sel.Name == "Assert" {
+				if subtestCall(cur.Parent(), n) == nil && !(n.Sel.Name == "Assert" && isCallOf(cur.Parent(), n, 0)) {
+					problem = fmt.Errorf("method %s uses %s.%s in a form that cannot be converted", m.fn.Name.Name, id.Name, n.Sel.Name)
+				}
+				return true
+			}
+			if !allowed[n.Sel.Name] {
 				problem = fmt.Errorf("method %s uses unsupported receiver selector %s", m.fn.Name.Name, n.Sel.Name)
 			}
 		}
@@ -893,6 +1006,29 @@ func rewriteBody(m movedMethod, test bool, testingName string) {
 	refs := receiverReferences(m)
 	dstutil.Apply(m.fn.Body, func(cur *dstutil.Cursor) bool {
 		if call, ok := cur.Node().(*dst.CallExpr); ok {
+			if sel, ok := call.Fun.(*dst.SelectorExpr); ok {
+				if id, ok := sel.X.(*dst.Ident); ok && refs[id] {
+					// s.Run(name, func() {...}) runs the callback as a subtest with
+					// the same suite pointed at the subtest's t, so the fixture is
+					// kept and only its t is swapped for the subtest.
+					if lit := subtestCall(call, sel); lit != nil {
+						var current dst.Expr = selector(dst.NewIdent("f"), "t")
+						if test {
+							current = dst.NewIdent("t")
+						}
+						call.Fun = selector(current, "Run")
+						lit.Type.Params = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent("t")}, Type: &dst.StarExpr{X: qualified(testingName, "T")}}}}
+						prepend(lit.Body, &dst.DeferStmt{Call: &dst.CallExpr{Fun: &dst.CallExpr{Fun: selector(dst.NewIdent("f"), "withT"), Args: []dst.Expr{dst.NewIdent("t")}}}})
+						return true
+					}
+					if sel.Sel.Name == "Assert" && len(call.Args) == 0 {
+						replacement := selector(dst.NewIdent("f"), "Assertions")
+						*replacement.Decorations() = *call.Decorations()
+						cur.Replace(replacement)
+						return false
+					}
+				}
+			}
 			if sel, ok := call.Fun.(*dst.SelectorExpr); ok && sel.Sel.Name == "T" {
 				if id, ok := sel.X.(*dst.Ident); ok && refs[id] && len(call.Args) == 0 {
 					var replacement dst.Expr = selector(dst.NewIdent("f"), "t")

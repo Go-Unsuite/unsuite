@@ -119,7 +119,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 	graph := newCallGraph(discovered, options)
 	// Generated fixtures are built on these packages, and their assertions are
 	// designed for concurrent tests; analysis still follows them for P001/P002.
-	trusted := map[string]bool{"github.com/stretchr/testify/assert": true, "github.com/stretchr/testify/require": true, "github.com/stretchr/testify/suite": true}
+	trusted := map[string]bool{"github.com/stretchr/testify/assert": true, "github.com/stretchr/testify/require": true, "github.com/stretchr/testify/suite": true, "github.com/stretchr/testify/mock": true}
 	for _, path := range options.Trust {
 		trusted[path] = true
 	}
@@ -192,7 +192,10 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 				}
 				add(id, "blocks-parallel", suite, test, reached.Position, "calls "+name+"("+argument+")"+route, fix)
 			}
-			if !graph.analyzed[path] && !graph.isStandard(path) && !trusted[path] && !trusted[reached.Through] {
+			// Report the call that enters an unanalyzed package, not every call
+			// inside it: deeper uncertainty is already folded into that entry's
+			// reason, and a trusted entry covers what it calls.
+			if !graph.analyzed[path] && !graph.isStandard(path) && !trusted[path] && reached.Through == "" {
 				add("P007", "warning", suite, test, reached.Position, "calls package "+strconv.Quote(path)+" which was not analyzed and may touch global state"+reached.Unavailable+route, "Analyze the package or add its exact import path with --trust after checking its global state use.")
 			}
 		}
@@ -279,9 +282,35 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 			if teardown && (!setup || !setupSafe || !s.Convertible) {
 				report("R004", st.Position, "TearDownSuite has no matching convertible SetupSuite and is left unchanged.", "Add a directly declared SetupSuite with convertible setup and pair its resources with TearDownSuite cleanup.")
 			}
-			// A mock field counts even when all its methods are promoted or unused.
-			if containsMock(st.Type, map[types.Type]bool{}) {
-				report("R005", st.Position, "Use of testify/mock is left in place because mock state and expectations require manual conversion.", "Keep this suite unchanged and manually replace testify/mock with a per-test fake before converting it.")
+			// Mocks stay in place. A mock field set per test (SetupTest or the
+			// test itself) is owned by one fixture after conversion; one that
+			// SetupSuite creates is shared by every test, so they stay sequential.
+			if under, ok := st.Type.Underlying().(*types.Struct); ok {
+				suiteWrites := map[string]bool{}
+				for _, h := range s.Hooks {
+					if h.Name == "SetupSuite" {
+						for _, w := range h.Writes {
+							suiteWrites[w] = true
+						}
+					}
+				}
+				shared, mocked := "", false
+				for i := 0; i < under.NumFields(); i++ {
+					field := under.Field(i)
+					if !containsMock(field.Type(), map[types.Type]bool{}) {
+						continue
+					}
+					mocked = true
+					if suiteWrites[field.Name()] && shared == "" {
+						shared = field.Name()
+					}
+				}
+				switch {
+				case shared != "":
+					add("R005", "blocks-parallel", st.Name, "", st.Position, "Mock field "+shared+" is created once in SetupSuite, so every test shares its expectations and the tests stay sequential.", "Create the mock in SetupTest so each test owns its own mock and expectations.")
+				case mocked:
+					add("R005", "warning", st.Name, "", st.Position, "Use of testify/mock is left in place; each converted test builds its own mock in its fixture.", "No change needed; replace testify/mock with a per-test fake later if you want plain Go tests.")
+				}
 			}
 		}
 		// Compute local call reachability so helpers and lifecycle hooks affect the
@@ -311,7 +340,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 					add("P012", "blocks-parallel", suite, test, write.Position, "Write to shared package variable "+write.Object.Name()+" can race with other tests.", "Move "+write.Object.Name()+" into per-test state and pass that state explicitly to helpers.")
 				}
 				if len(fn.MockUses) > 0 {
-					add("R005", "report", suite, test, fn.MockUses[0].Position, "Use of testify/mock is left in place because mock expectations require manual conversion.", "Replace testify/mock with a per-test fake before converting this test.")
+					add("R005", "warning", suite, test, fn.MockUses[0].Position, "Use of testify/mock is left in place; mocks this test creates belong to it alone.", "No change needed; replace testify/mock with a per-test fake later if you want plain Go tests.")
 				}
 				ast.Inspect(fn.Declaration.Body, func(n ast.Node) bool {
 					call, ok := n.(*ast.CallExpr)
@@ -410,7 +439,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 					}
 				}
 				if !reportedMocks[key(p.Path, suite, test)] && !reportedMocks[key(p.Path, suite, "")] {
-					add("R005", "report", suite, test, p.Position(id.Pos()), "Use of testify/mock is left in place because mock state and expectations require manual conversion.", "Replace testify/mock with a per-test fake before converting this construct.")
+					add("R005", "warning", suite, test, p.Position(id.Pos()), "Use of testify/mock is left in place.", "No change needed; replace testify/mock with a per-test fake later if you want plain Go tests.")
 				}
 				return true
 			})

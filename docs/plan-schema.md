@@ -20,7 +20,9 @@ A conversion has:
   stem plus `_test.go`. The stem removes the final `Suite` suffix.
 - `rewrite_original`: present and true when `new_file` equals the original file.
   This rewrites only the suite declarations in place, preserving other code.
-  Otherwise only the suite code moves to the destination.
+  Otherwise only the suite code moves to the destination, and a source file
+  left with only its package clause is removed (migrate reports it with
+  `"deleted": true` and a diff to `/dev/null`).
 - `fixture`: `type`, `constructor`, carried-over `fields`, and `shared` when
   SetupSuite runs once. The embedded testify `suite.Suite` is excluded.
   RewardsSuite and rewardsSuite both produce `rewardsFixture`,

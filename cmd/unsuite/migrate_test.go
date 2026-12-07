@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -304,6 +306,33 @@ func TestMigrateSuiteSetupRunsOnceAndTearDownInTestMain(t *testing.T) {
 			t.Fatal(err)
 		}
 		want, err := os.ReadFile(filepath.Join("../../testdata/migrate/suiteonce/after", name+".golden"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("%s differs from golden:\n%s", name, got)
+		}
+	}
+}
+
+func TestMigrateSuiteRunAndSetupTestCallsBecomeSubtestsAndEmptiedFileIsRemoved(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, "../../testdata/migrate/suiterun/sample_test.go")
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify", "--parallelize")
+	requireCode(t, r, 0)
+	if !strings.Contains(r.stderr, "wrote 2 files, removed 1 file") {
+		t.Errorf("summary must count the removed file: %s", r.stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sample_test.go")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("sample_test.go held only the suite and must be removed: %v", err)
+	}
+	for _, name := range []string{"counter_test.go", "reset_test.go"} {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.ReadFile(filepath.Join("../../testdata/migrate/suiterun/after", name+".golden"))
 		if err != nil {
 			t.Fatal(err)
 		}

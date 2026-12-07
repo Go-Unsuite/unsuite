@@ -29,7 +29,7 @@ type Failure struct {
 // Packages checks each package containing a changed file with go vet and
 // go test -race -shuffle=on -count=count. Changed files are supplied through
 // -overlay, so the working tree is never modified. Files maps slash-separated
-// paths relative to root to their new contents.
+// paths relative to root to their new contents; nil deletes the file.
 func Packages(ctx context.Context, root string, files map[string][]byte, count int) ([]Failure, error) {
 	if len(files) == 0 {
 		return []Failure{}, nil
@@ -43,13 +43,18 @@ func Packages(ctx context.Context, root string, files map[string][]byte, count i
 	dirs := map[string]bool{}
 	i := 0
 	for name, data := range files {
+		dirs[path.Dir(name)] = true
+		if data == nil {
+			// An empty replacement deletes the file from the build.
+			replace[filepath.Join(root, filepath.FromSlash(name))] = ""
+			continue
+		}
 		i++
 		copied := filepath.Join(tmp, strconv.Itoa(i)+".go")
 		if err := os.WriteFile(copied, data, 0o600); err != nil {
 			return nil, fmt.Errorf("verify: %w", err)
 		}
 		replace[filepath.Join(root, filepath.FromSlash(name))] = copied
-		dirs[path.Dir(name)] = true
 	}
 	overlay, err := json.Marshal(map[string]any{"Replace": replace})
 	if err != nil {
