@@ -299,7 +299,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 				}
 				if (fn.Name == "BeforeTest" || fn.Name == "AfterTest") && unsafeHook(p, fn) {
 					setupSafe = false
-					report("R003", fn.Position, fn.Name+" uses more than the test name and suite fields and is left unchanged.", "Rewrite "+fn.Name+" to use only its test-name parameter and the suite fields; remove suite-name and external-state dependencies.")
+					report("R003", fn.Position, fn.Name+" uses its suite-name or test-name parameter and is left unchanged.", "Remove the parameter uses from "+fn.Name+", for example by setting per-test values in each test, or use t.Name() after conversion.")
 				}
 			}
 			if teardown && (!setup || !setupSafe || !s.Convertible) {
@@ -673,6 +673,9 @@ func processCall(f *types.Func) bool {
 	return false
 }
 func unsafeHook(p model.PackageFacts, fn model.FunctionFacts) bool {
+	// The converted constructor serves every test, so it has no suite or
+	// method name to pass. Everything else in the body is what SetupTest or
+	// TearDownTest could do too, and the other rules check it the same way.
 	sig := fn.Object.Type().(*types.Signature)
 	unsafe := false
 	ast.Inspect(fn.Declaration.Body, func(n ast.Node) bool {
@@ -680,23 +683,10 @@ func unsafeHook(p model.PackageFacts, fn model.FunctionFacts) bool {
 		if !ok {
 			return true
 		}
-		obj := p.TypesInfo.Uses[id]
-		if obj == nil {
-			return true
+		for i := range sig.Params().Len() {
+			unsafe = unsafe || p.TypesInfo.Uses[id] == sig.Params().At(i)
 		}
-		if sig.Params().Len() > 0 && obj == sig.Params().At(0) {
-			unsafe = true
-		}
-		if v, ok := obj.(*types.Var); ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
-			unsafe = true
-		}
-		if _, ok := obj.(*types.Func); ok {
-			unsafe = true
-		}
-		if _, ok := obj.(*types.PkgName); ok {
-			unsafe = true
-		}
-		return true
+		return !unsafe
 	})
 	return unsafe
 }

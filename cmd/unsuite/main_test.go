@@ -984,6 +984,12 @@ func TestAC3_AnalyzeReportOnlyConstructsRemainUnconverted(t *testing.T) {
 			if !found {
 				t.Errorf("missing affected suite %s", tc.suite)
 			}
+			// Hooks that ignore their parameters convert like SetupTest.
+			for _, suite := range reportObjects(t, report["suites"]) {
+				if reportString(t, suite, "name") == "CallSuite" && !reportBool(t, suite, "convertible") {
+					t.Error("CallSuite calls functions in BeforeTest and AfterTest but ignores their parameters, so it must convert")
+				}
+			}
 			text := analyzeFixture(t, binary, tc.sample, false)
 			requireCode(t, text, 0)
 			if !strings.Contains(strings.ToLower(text.stdout), "report") || !strings.Contains(strings.ToLower(text.stdout), strings.ToLower(tc.reason)) {
