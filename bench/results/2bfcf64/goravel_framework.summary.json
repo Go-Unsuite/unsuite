@@ -1,0 +1,53 @@
+{
+  "repo": "goravel/framework",
+  "commit": "49f817f1f022c06cd5622efdaf3bb21a70dc39a4",
+  "go": "go1.27.0",
+  "suites": 129,
+  "converted": 113,
+  "unchanged_by_reason": {
+    "P009": 1,
+    "R004": 3,
+    "R006": 6,
+    "rewrite": 6
+  },
+  "blockers_by_rule": {
+    "P001": 23,
+    "P002": 3,
+    "P008": 63,
+    "P009": 1,
+    "P012": 1446,
+    "P013": 309,
+    "R004": 3,
+    "R005": 1,
+    "R006": 6,
+    "flakylint/sleepassert": 13
+  },
+  "parallel_tests": 1391,
+  "verification_failures": [
+    {
+      "package": "console",
+      "step": "test",
+      "already_failing": true
+    },
+    {
+      "package": "process",
+      "step": "test",
+      "already_failing": true
+    },
+    {
+      "package": "schedule",
+      "step": "test",
+      "already_failing": true
+    }
+  ],
+  "kept_sequential_after_verify": 101,
+  "files_changed": 268,
+  "test_before": {
+    "exit": 0,
+    "seconds": 48
+  },
+  "test_after": {
+    "exit": 0,
+    "seconds": 41
+  }
+}

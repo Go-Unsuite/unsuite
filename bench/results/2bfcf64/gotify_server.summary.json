@@ -1,0 +1,55 @@
+{
+  "repo": "gotify/server",
+  "commit": "f9b1bc6572545ab1aaec99c5d928d7708711233b",
+  "go": "go1.27.0",
+  "suites": 17,
+  "converted": 16,
+  "unchanged_by_reason": {
+    "R004": 1
+  },
+  "blockers_by_rule": {
+    "P001": 52,
+    "P002": 66,
+    "P012": 373,
+    "R004": 1,
+    "flakylint/sleepassert": 3
+  },
+  "parallel_tests": 21,
+  "verification_failures": [
+    {
+      "package": "database",
+      "step": "test",
+      "already_failing": false
+    },
+    {
+      "package": "plugin",
+      "step": "test",
+      "already_failing": false
+    },
+    {
+      "package": "plugin/compat",
+      "step": "test",
+      "already_failing": false
+    },
+    {
+      "package": "router",
+      "step": "vet",
+      "already_failing": true
+    },
+    {
+      "package": "test",
+      "step": "test",
+      "already_failing": true
+    }
+  ],
+  "kept_sequential_after_verify": 0,
+  "files_changed": 18,
+  "test_before": {
+    "exit": 1,
+    "seconds": 23
+  },
+  "test_after": {
+    "exit": 1,
+    "seconds": 32
+  }
+}

@@ -29,24 +29,32 @@ Wall times depend on the machine and its load, so compare them only within one
 run. CPU-bound suites gain little from `t.Parallel()`, and tests blocked by
 P011 (shared database) show their speedup only once go-txdb isolation lands.
 
-## Latest run: `results/2d6d1ae`
+## Latest run: `results/2bfcf64`
 
 | Repository | Suites converted | Tests parallel | Kept sequential by `--verify` | `go test ./...` before → after |
 | --- | --- | --- | --- | --- |
-| goravel/framework | 113 of 129 | 1388 | 107 | 56 s → 54 s, both passing |
-| temporalio/sdk-go | 12 of 20 | 276 | 0 | 51 s → 51 s, both passing |
+| goravel/framework | 113 of 129 | 1391 | 101 | 48 s → 41 s, both passing |
+| temporalio/sdk-go | 12 of 20 | 276 | 0 | 50 s → 50 s, both passing |
+| gotify/server | 16 of 17 | 21 | 0 | 23 s → 32 s, same failures before and after |
 
-Suites left unchanged are mostly R006 (entry points that do setup) and R004.
-Verification rolled back nothing that the migration broke; three goravel
-packages already fail under `-race -shuffle=on` and stay unchanged.
+gotify/server already fails without migration: `ui` embeds unbuilt assets,
+`test` compares paths that macOS reaches through `/private`, and `database`
+has a test that fails under `-shuffle=on`. Verification left those packages
+unchanged, along with `plugin` and `plugin/compat`. Their fixtures each open a
+copy of a Go plugin, and Go loads a plugin once per process, so they fail
+when they run in parallel. Few gotify tests run in parallel, because every
+suite calls `mode.Set`, which writes a shared package variable (P012).
 
-Wall time barely changes on these two repositories: their slowest packages
-stay sequential (P012 shared package variables, P013 working-directory
-files) or are bound by a few long tests, which `t.Parallel()` cannot split.
-The earlier run, `results/de07345` (146 s → 89 s), was taken under heavy
-machine load and overstates the gain.
+Wall time barely changes: the slowest packages stay sequential (P012 shared
+package variables, P013 working-directory files) or are bound by a few long
+tests, which `t.Parallel()` cannot split. Times vary by several seconds
+between runs, so the gotify difference is noise. The first run,
+`results/de07345` (146 s → 89 s), was taken under heavy machine load and
+overstates the gain.
 
 `results/de07345` also shows the one miss before P013: goravel's
 `broadcasting/console` passed verification but failed afterwards, because two
 tests created and deleted `app/` in the shared working directory. P013 now
-keeps such tests sequential.
+keeps such tests sequential. `results/155abf4` was not kept: there
+`foundation/console` failed the same way through `support.EnvFilePath`, a
+package variable holding `".env"`, which P013 now follows.
