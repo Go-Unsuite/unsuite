@@ -48,7 +48,10 @@ A conversion has:
   - Other constructor hooks target `fixture_constructor`. Cleanup hooks target
     `t.Cleanup`, in registration order TearDownSuite, TearDownTest, AfterTest,
     so execution is AfterTest, TearDownTest, TearDownSuite.
-  - SetupSubTest and TearDownSubTest require manual conversion.
+  - SetupSubTest and TearDownSubTest target `subtest`: each becomes a fixture
+    method (`setupSubTest`, `tearDownSubTest`) that every converted
+    `s.Run` subtest calls after pointing the fixture at the subtest's `t`,
+    with the teardown deferred, as testify does.
 - `helpers`: original methods that become fixture methods.
 - `tests`: objects with the original `method`, generated `name`, and `parallel`.
   Names are `Test<CapitalizedStem>_<CapitalizedMethod>` after removing the

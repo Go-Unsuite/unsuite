@@ -8,13 +8,50 @@
         {
           "name": "SubtestSuite",
           "position": "testdata/plan/subtesthook/sample_test.go:8:6",
-          "action": "unchanged",
-          "reasons": [
-            {
-              "code": "subtest-hook",
-              "message": "SetupSubTest requires manual subtest lifecycle conversion."
-            }
-          ]
+          "action": "convert",
+          "reasons": [],
+          "conversion": {
+            "new_file": "testdata/plan/subtesthook/subtest_test.go",
+            "fixture": {
+              "type": "subtestFixture",
+              "constructor": "newSubtestFixture",
+              "fields": []
+            },
+            "hooks": [
+              {
+                "method": {
+                  "name": "SetupSubTest",
+                  "position": "testdata/plan/subtesthook/sample_test.go:10:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "target": "subtest"
+              }
+            ],
+            "helpers": [],
+            "tests": [
+              {
+                "method": {
+                  "name": "TestX",
+                  "position": "testdata/plan/subtesthook/sample_test.go:11:1",
+                  "reads": null,
+                  "writes": null,
+                  "calls": null
+                },
+                "name": "TestSubtest_X",
+                "parallel": true
+              }
+            ],
+            "entry_points": [
+              {
+                "name": "TestSubtestSuite",
+                "package": "github.com/mchau/unsuite/testdata/plan/subtesthook",
+                "position": "testdata/plan/subtesthook/sample_test.go:12:1",
+                "subtests": null
+              }
+            ]
+          }
         }
       ],
       "tests": []

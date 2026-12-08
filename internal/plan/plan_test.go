@@ -351,10 +351,18 @@ func TestAC3_LifecycleHooksFollowSetupAndCleanupRegistrationOrder(t *testing.T) 
 	}
 }
 
-func TestAC4_SubtestHookAndOrdinaryNameCollisionStayUnchanged(t *testing.T) {
+func TestSubtestHooksTargetSubtests(t *testing.T) {
+	t.Parallel()
+	got := checkSamplePlan(t, "subtesthook")
+	s := got.Files[0].Suites[0]
+	if s.Action != plan.Convert || s.Conversion == nil || len(s.Conversion.Hooks) != 1 || s.Conversion.Hooks[0].Target != plan.SubtestHook {
+		t.Errorf("want SetupSubTest converted with target subtest, got %+v", s)
+	}
+}
+
+func TestAC4_OrdinaryNameCollisionStaysUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ sample, reason string }{
-		{"subtesthook", "subtest-hook"},
 		{"ordinarycollision", "collision"},
 	} {
 		t.Run(tc.sample, func(t *testing.T) {

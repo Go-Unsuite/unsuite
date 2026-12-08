@@ -317,7 +317,7 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 			return err
 		}
 		switch h.Target {
-		case plan.Cleanup, plan.FixtureConstructor, plan.SuiteOnce, plan.TestMain:
+		case plan.Cleanup, plan.FixtureConstructor, plan.SuiteOnce, plan.TestMain, plan.SubtestHook:
 		default:
 			return fmt.Errorf("unsupported hook target %q", h.Target)
 		}
@@ -417,6 +417,20 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 	n, err := pickNames(methods)
 	if err != nil {
 		return err
+	}
+	for _, h := range c.Hooks {
+		if h.Target != plan.SubtestHook {
+			continue
+		}
+		name := "setupSubTest"
+		if h.Method.Name == "TearDownSubTest" {
+			name = "tearDownSubTest"
+		}
+		if allowed[name] {
+			return fmt.Errorf("%s would become %s, which the suite already uses", h.Method.Name, name)
+		}
+		n.subSetup = n.subSetup || h.Method.Name == "SetupSubTest"
+		n.subTeardown = n.subTeardown || h.Method.Name == "TearDownSubTest"
 	}
 	for _, name := range ordered {
 		m := methods[name]
@@ -755,6 +769,21 @@ func (f *fixtureType) withT(t *testing.T) func() {
 		withT.Decs.After = dst.EmptyLine
 		target.tree.Decls = append(target.tree.Decls, withT)
 	}
+	if usesRun {
+		for _, h := range c.Hooks {
+			m := methods[h.Method.Name]
+			if h.Target != plan.SubtestHook || m.fn.Body == nil {
+				continue
+			}
+			rewriteBody(m, false, packageNames["testing"], n)
+			m.fn.Name = dst.NewIdent(strings.ToLower(h.Method.Name[:1]) + h.Method.Name[1:])
+			m.fn.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.f)}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
+			prepend(m.fn.Body, helperCall(n))
+			m.fn.Decs.Before = dst.EmptyLine
+			m.fn.Decs.After = dst.EmptyLine
+			target.tree.Decls = append(target.tree.Decls, m.fn)
+		}
+	}
 	if setupMethod != nil {
 		setupMethod.Name = dst.NewIdent("setupTest")
 		setupMethod.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.f)}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
@@ -961,7 +990,12 @@ func helperCall(n names) dst.Stmt {
 // names are the generated fixture variable and *testing.T parameter for one
 // suite: f and t, unless a moved method already uses that name for something
 // else.
-type names struct{ f, t string }
+type names struct {
+	f, t string
+	// subSetup and subTeardown are set when the suite has SetupSubTest or
+	// TearDownSubTest, which every converted s.Run subtest calls.
+	subSetup, subTeardown bool
+}
 
 func pickNames(methods map[string]movedMethod) (names, error) {
 	used := map[string]bool{}
@@ -1169,7 +1203,16 @@ func rewriteBody(m movedMethod, test bool, testingName string, n names) {
 						}
 						call.Fun = selector(current, "Run")
 						lit.Type.Params = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.t)}, Type: &dst.StarExpr{X: qualified(testingName, "T")}}}}
-						prepend(lit.Body, &dst.DeferStmt{Call: &dst.CallExpr{Fun: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "withT"), Args: []dst.Expr{dst.NewIdent(n.t)}}}})
+						// Same order as testify: point at the subtest's t, run
+						// SetupSubTest, and defer TearDownSubTest.
+						stmts := []dst.Stmt{&dst.DeferStmt{Call: &dst.CallExpr{Fun: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "withT"), Args: []dst.Expr{dst.NewIdent(n.t)}}}}}
+						if n.subSetup {
+							stmts = append(stmts, &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "setupSubTest")}})
+						}
+						if n.subTeardown {
+							stmts = append(stmts, &dst.DeferStmt{Call: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "tearDownSubTest")}})
+						}
+						prepend(lit.Body, stmts...)
 						return true
 					}
 					if sel.Sel.Name == "Assert" && len(call.Args) == 0 {

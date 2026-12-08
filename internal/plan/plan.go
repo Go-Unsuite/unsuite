@@ -103,6 +103,9 @@ const (
 	SuiteOnce HookTarget = "suite_once"
 	// TestMain runs TearDownSuite once after all tests, in a generated TestMain.
 	TestMain HookTarget = "test_main"
+	// Subtest keeps SetupSubTest or TearDownSubTest as a fixture method that
+	// each converted s.Run subtest calls, as testify does.
+	SubtestHook HookTarget = "subtest"
 )
 
 // SuiteTest describes a suite method rewritten as a top-level test.
@@ -300,11 +303,6 @@ func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error)
 		if !known || (!a.Convertible && len(result.Reasons) == 0) {
 			result.Reasons = append(result.Reasons, Reason{Code: "analysis", Message: "Suite has no convertible analysis result."})
 		}
-		for _, h := range s.Hooks {
-			if h.Name == "SetupSubTest" || h.Name == "TearDownSubTest" {
-				result.Reasons = append(result.Reasons, Reason{Code: "subtest-hook", Message: h.Name + " requires manual subtest lifecycle conversion."})
-			}
-		}
 		if collisions[id] {
 			result.Reasons = append(result.Reasons, Reason{Code: "collision", Message: "Generated file, fixture or test name collision with another suite or existing declaration in the directory."})
 		}
@@ -438,7 +436,10 @@ func conversion(s model.Suite) *Conversion {
 	}
 	for _, h := range s.Hooks {
 		target := FixtureConstructor
-		if strings.HasPrefix(h.Name, "TearDown") || h.Name == "AfterTest" {
+		switch {
+		case h.Name == "SetupSubTest" || h.Name == "TearDownSubTest":
+			target = SubtestHook
+		case strings.HasPrefix(h.Name, "TearDown") || h.Name == "AfterTest":
 			target = Cleanup
 		}
 		c.Hooks = append(c.Hooks, Hook{Method: h, Target: target})
@@ -448,7 +449,7 @@ func conversion(s model.Suite) *Conversion {
 	}
 	sortJSON(c.Fixture.Fields)
 	// Cleanup entries are registration order: t.Cleanup executes in reverse.
-	rank := map[string]int{"SetupSuite": 0, "SetupTest": 1, "BeforeTest": 2, "TearDownSuite": 3, "TearDownTest": 4, "AfterTest": 5}
+	rank := map[string]int{"SetupSuite": 0, "SetupTest": 1, "BeforeTest": 2, "TearDownSuite": 3, "TearDownTest": 4, "AfterTest": 5, "SetupSubTest": 6, "TearDownSubTest": 7}
 	sort.Slice(c.Hooks, func(i, j int) bool { return rank[c.Hooks[i].Method.Name] < rank[c.Hooks[j].Method.Name] })
 	sortJSON(c.Helpers)
 	sortJSON(c.Tests)

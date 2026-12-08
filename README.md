@@ -66,7 +66,9 @@ per test and the plan's `suite_setup_per_test` says why (see
 Each suite moves to its own file, named after the suite; a source file left
 with only its package clause is removed. `s.Run(name, func() {...})` becomes
 `t.Run` with the fixture pointed at the subtest's `t`, and a test that calls
-`s.SetupTest()` itself keeps `SetupTest` as a fixture method. Mocks from
+`s.SetupTest()` itself keeps `SetupTest` as a fixture method.
+`SetupSubTest` and `TearDownSubTest` become fixture methods that each converted
+`s.Run` calls, in testify's order. Mocks from
 `testify/mock` stay in place (see `docs/rules/R005.md`).
 
 `--verify` checks each changed package with `go vet` and

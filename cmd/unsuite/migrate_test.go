@@ -400,13 +400,13 @@ func TestMigrateSuiteRunSetupTestCallsAndNameClashes(t *testing.T) {
 	dir := migrationRepository(t, "../../testdata/migrate/suiterun/sample_test.go", "../../testdata/migrate/suiterun/recorder_test.go")
 	r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify", "--parallelize")
 	requireCode(t, r, 0)
-	if !strings.Contains(r.stderr, "wrote 4 files, removed 1 file") {
+	if !strings.Contains(r.stderr, "wrote 5 files, removed 1 file") {
 		t.Errorf("summary must count the removed file: %s", r.stderr)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sample_test.go")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("sample_test.go held only the suite and must be removed: %v", err)
 	}
-	for _, name := range []string{"counter_test.go", "reset_test.go", "clash_test.go", "embed_test.go"} {
+	for _, name := range []string{"counter_test.go", "reset_test.go", "clash_test.go", "embed_test.go", "sub_test.go"} {
 		got, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)

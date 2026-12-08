@@ -83,3 +83,21 @@ type EmbedSuite struct {
 func (s *EmbedSuite) TestRecord() { s.Equal(1, s.record()) }
 
 func TestEmbed(t *testing.T) { suite.Run(t, new(EmbedSuite)) }
+
+// SubSuite records the order testify runs its subtest hooks in.
+type SubSuite struct {
+	suite.Suite
+	log []string
+}
+
+func (s *SubSuite) SetupSubTest()    { s.log = append(s.log, "setup "+s.T().Name()) }
+func (s *SubSuite) TearDownSubTest() { s.log = append(s.log, "teardown") }
+
+func (s *SubSuite) TestOrder() {
+	s.Run("a", func() { s.log = append(s.log, "body") })
+	s.Len(s.log, 3)
+	s.True(strings.HasSuffix(s.log[0], "/a"), s.log[0])
+	s.Equal([]string{"body", "teardown"}, s.log[1:])
+}
+
+func TestSub(t *testing.T) { suite.Run(t, new(SubSuite)) }

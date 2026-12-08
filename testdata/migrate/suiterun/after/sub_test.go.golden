@@ -1,0 +1,57 @@
+package sample
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// subFixture records the order testify runs its subtest hooks in.
+type subFixture struct {
+	*assert.Assertions
+	t   *testing.T
+	log []string
+}
+
+func newSubFixture(t *testing.T) *subFixture {
+	t.Helper()
+	f := &subFixture{Assertions: assert.New(t), t: t}
+	return f
+}
+
+func (f *subFixture) Require() *require.Assertions {
+	return require.New(f.t)
+}
+
+// withT points f at a subtest's t and returns a func that restores the parent's.
+func (f *subFixture) withT(t *testing.T) func() {
+	assertions, parent := f.Assertions, f.t
+	f.Assertions, f.t = assert.New(t), t
+	return func() { f.Assertions, f.t = assertions, parent }
+}
+
+func (f *subFixture) setupSubTest() {
+	f.t.Helper()
+	f.log = append(f.log, "setup "+f.t.Name())
+}
+
+func (f *subFixture) tearDownSubTest() {
+	f.t.Helper()
+	f.log = append(f.log, "teardown")
+}
+
+func TestSub_Order(t *testing.T) {
+	t.Parallel()
+	f := newSubFixture(t)
+	t.Run("a", func(t *testing.T) {
+		defer f.withT(t)()
+		f.setupSubTest()
+		defer f.tearDownSubTest()
+		f.log = append(f.log, "body")
+	})
+	f.Len(f.log, 3)
+	f.True(strings.HasSuffix(f.log[0], "/a"), f.log[0])
+	f.Equal([]string{"body", "teardown"}, f.log[1:])
+}
