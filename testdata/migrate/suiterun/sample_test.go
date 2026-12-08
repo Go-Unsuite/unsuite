@@ -54,3 +54,22 @@ func (s *ResetSuite) TestReset() {
 }
 
 func TestReset(t *testing.T) { suite.Run(t, new(ResetSuite)) }
+
+// ClashSuite already uses f and t as local names.
+type ClashSuite struct {
+	suite.Suite
+	total int
+}
+
+func (s *ClashSuite) SetupTest() {
+	f := 2
+	s.total = f
+}
+
+func (s *ClashSuite) TestClash() {
+	t := s.total
+	s.Equal(2, t)
+	s.NotNil(s.T())
+}
+
+func TestClash(t *testing.T) { suite.Run(t, new(ClashSuite)) }

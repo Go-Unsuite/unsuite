@@ -54,6 +54,9 @@ type sourceFile struct {
 	changed   bool
 	split     bool
 	imports   []*dst.ImportSpec
+	// owners are the suites converted into this file, blamed when its
+	// imports cannot be finished.
+	owners []SuiteError
 }
 
 // Apply applies the plan entirely in memory. Unchanged files retain their exact
@@ -131,7 +134,7 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 			if err != nil {
 				return nil, err
 			}
-			if err := convertSuite(files, get, origin, fp.Path, suite); err != nil {
+			if err := convertSuite(files, get, origin, fp.Path, suite, SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position}); err != nil {
 				return nil, &SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position, Err: err}
 			}
 		}
@@ -198,6 +201,11 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 			continue
 		}
 		if err := finishImports(f); err != nil {
+			if len(f.owners) > 0 {
+				blamed := f.owners[0]
+				blamed.Err = fmt.Errorf("imports in %s: %w", name, err)
+				return nil, &blamed
+			}
 			return nil, fmt.Errorf("imports in %s: %w", name, err)
 		}
 		var out bytes.Buffer
@@ -266,7 +274,7 @@ type movedMethod struct {
 	name string
 }
 
-func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, error), origin *sourceFile, original string, s plan.Suite) error {
+func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, error), origin *sourceFile, original string, s plan.Suite, owner SuiteError) error {
 	c := s.Conversion
 	var typeDecl *dst.GenDecl
 	var spec *dst.TypeSpec
@@ -396,12 +404,16 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 		ordered = append(ordered, name)
 	}
 	sort.Strings(ordered)
+	n, err := pickNames(methods)
+	if err != nil {
+		return err
+	}
 	for _, name := range ordered {
 		m := methods[name]
 		if m.fn.Body == nil {
 			continue
 		}
-		if err := validateBody(m, allowed); err != nil {
+		if err := validateBody(m, allowed, n); err != nil {
 			return err
 		}
 	}
@@ -563,6 +575,18 @@ func (f *fixtureType) withT(t *testing.T) func() {
 				cur.Replace(dst.NewIdent(c.Fixture.Constructor))
 			case "sharedVar":
 				cur.Replace(dst.NewIdent(c.Fixture.Shared))
+			case "f", "t":
+				if sel, ok := cur.Parent().(*dst.SelectorExpr); ok && sel.Sel == id {
+					break
+				}
+				if kv, ok := cur.Parent().(*dst.KeyValueExpr); ok && kv.Key == id {
+					break
+				}
+				if id.Name == "f" {
+					id.Name = n.f
+				} else {
+					id.Name = n.t
+				}
 			}
 		}
 		return true
@@ -596,7 +620,7 @@ func (f *fixtureType) withT(t *testing.T) func() {
 			if m.fn.Body == nil || (h.Target != plan.SuiteOnce && h.Target != plan.TestMain) {
 				continue
 			}
-			rewriteBody(m, false, packageNames["testing"])
+			rewriteBody(m, false, packageNames["testing"], n)
 			stmts := m.fn.Body.List
 			if len(stmts) > 0 {
 				stmts[0].Decorations().Start = append(append(dst.Decorations{}, m.fn.Decs.Start...), stmts[0].Decorations().Start...)
@@ -627,10 +651,10 @@ func (f *fixtureType) withT(t *testing.T) func() {
 		if m.fn.Body == nil {
 			continue
 		}
-		rewriteBody(m, false, packageNames["testing"])
+		rewriteBody(m, false, packageNames["testing"], n)
 		if callsSetup && h.Method.Name == "SetupTest" {
 			setupMethod = m.fn
-			body = append(body, &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(dst.NewIdent("f"), "setupTest")}})
+			body = append(body, &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "setupTest")}})
 			continue
 		}
 		if len(constructor.Decs.Start) == 0 {
@@ -648,8 +672,8 @@ func (f *fixtureType) withT(t *testing.T) func() {
 		if m.fn.Body == nil {
 			continue
 		}
-		rewriteBody(m, false, packageNames["testing"])
-		stmt := &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(dst.NewIdent("t"), "Cleanup"), Args: []dst.Expr{&dst.FuncLit{Type: &dst.FuncType{Params: &dst.FieldList{}}, Body: m.fn.Body}}}}
+		rewriteBody(m, false, packageNames["testing"], n)
+		stmt := &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(dst.NewIdent(n.t), "Cleanup"), Args: []dst.Expr{&dst.FuncLit{Type: &dst.FuncType{Params: &dst.FieldList{}}, Body: m.fn.Body}}}}
 		stmt.Decs.Start = append(dst.Decorations{}, m.fn.Decs.Start...)
 		body = append(body, stmt)
 	}
@@ -688,10 +712,11 @@ func (f *fixtureType) withT(t *testing.T) func() {
 	generatedType.Lparen = false
 	generatedType.Rparen = false
 	generatedType.Decs.Before = dst.EmptyLine
-	// A doc comment that starts with the suite name now documents the fixture.
+	// A doc comment that starts with the suite name (or its possessive) now
+	// documents the fixture.
 	for _, decs := range []*dst.Decorations{&generatedType.Decs.Start, &spec.Decs.Start} {
 		for i, line := range *decs {
-			if strings.HasPrefix(line, "// "+s.Name+" ") {
+			if strings.HasPrefix(line, "// "+s.Name+" ") || strings.HasPrefix(line, "// "+s.Name+"'s ") {
 				(*decs)[i] = "// " + c.Fixture.Type + line[len("// "+s.Name):]
 				break
 			}
@@ -719,8 +744,8 @@ func (f *fixtureType) withT(t *testing.T) func() {
 	}
 	if setupMethod != nil {
 		setupMethod.Name = dst.NewIdent("setupTest")
-		setupMethod.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent("f")}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
-		prepend(setupMethod.Body, helperCall())
+		setupMethod.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.f)}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
+		prepend(setupMethod.Body, helperCall(n))
 		setupMethod.Decs.Before = dst.EmptyLine
 		setupMethod.Decs.After = dst.EmptyLine
 		target.tree.Decls = append(target.tree.Decls, setupMethod)
@@ -733,9 +758,9 @@ func (f *fixtureType) withT(t *testing.T) func() {
 		if m.fn.Body == nil {
 			continue
 		}
-		rewriteBody(m, false, packageNames["testing"])
-		m.fn.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent("f")}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
-		prepend(m.fn.Body, helperCall())
+		rewriteBody(m, false, packageNames["testing"], n)
+		m.fn.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.f)}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
+		prepend(m.fn.Body, helperCall(n))
 		m.fn.Decs.Before = dst.EmptyLine
 		m.fn.Decs.After = dst.EmptyLine
 		target.tree.Decls = append(target.tree.Decls, m.fn)
@@ -745,29 +770,29 @@ func (f *fixtureType) withT(t *testing.T) func() {
 		if m.fn.Body == nil {
 			continue
 		}
-		rewriteBody(m, true, packageNames["testing"])
+		rewriteBody(m, true, packageNames["testing"], n)
 		m.fn.Recv = nil
 		m.fn.Name = dst.NewIdent(test.Name)
-		m.fn.Type.Params = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent("t")}, Type: &dst.StarExpr{X: qualified(packageNames["testing"], "T")}}}}
+		m.fn.Type.Params = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.t)}, Type: &dst.StarExpr{X: qualified(packageNames["testing"], "T")}}}}
 		var prefix []dst.Stmt
 		if test.Parallel {
-			if startsParallel(m.fn.Body, "t") {
+			if startsParallel(m.fn.Body, n.t) {
 				prefix = append(prefix, m.fn.Body.List[0])
 				m.fn.Body.List = m.fn.Body.List[1:]
 			} else {
-				prefix = append(prefix, parallelCall("t"))
+				prefix = append(prefix, parallelCall(n.t))
 			}
 		}
-		prefix = append(prefix, &dst.AssignStmt{Lhs: []dst.Expr{dst.NewIdent("f")}, Tok: token.DEFINE, Rhs: []dst.Expr{&dst.CallExpr{Fun: dst.NewIdent(c.Fixture.Constructor), Args: []dst.Expr{dst.NewIdent("t")}}}})
+		prefix = append(prefix, &dst.AssignStmt{Lhs: []dst.Expr{dst.NewIdent(n.f)}, Tok: token.DEFINE, Rhs: []dst.Expr{&dst.CallExpr{Fun: dst.NewIdent(c.Fixture.Constructor), Args: []dst.Expr{dst.NewIdent(n.t)}}}})
 		usesFixture := false
-		dst.Inspect(m.fn.Body, func(n dst.Node) bool {
-			if id, ok := n.(*dst.Ident); ok && id.Name == "f" {
+		dst.Inspect(m.fn.Body, func(node dst.Node) bool {
+			if id, ok := node.(*dst.Ident); ok && id.Name == n.f {
 				usesFixture = true
 			}
 			return true
 		})
 		if !usesFixture {
-			prefix = append(prefix, &dst.AssignStmt{Lhs: []dst.Expr{dst.NewIdent("_")}, Tok: token.ASSIGN, Rhs: []dst.Expr{dst.NewIdent("f")}})
+			prefix = append(prefix, &dst.AssignStmt{Lhs: []dst.Expr{dst.NewIdent("_")}, Tok: token.ASSIGN, Rhs: []dst.Expr{dst.NewIdent(n.f)}})
 		}
 		prepend(m.fn.Body, prefix...)
 		m.fn.Decs.Before = dst.EmptyLine
@@ -809,9 +834,39 @@ func (f *fixtureType) withT(t *testing.T) func() {
 	for _, p := range []string{"github.com/stretchr/testify/assert", "github.com/stretchr/testify/require"} {
 		addImport(target, &dst.ImportSpec{Path: &dst.BasicLit{Kind: token.STRING, Value: strconv.Quote(p)}})
 	}
+	// Code outside the suite's methods, such as a benchmark that builds the
+	// suite, would lose the type it refers to.
+	for _, name := range sortedNames(files) {
+		f := files[name]
+		if path.Dir(name) != path.Dir(original) || f.tree.Name.Name != origin.tree.Name.Name {
+			continue
+		}
+		used := false
+		dstutil.Apply(f.tree, func(cur *dstutil.Cursor) bool {
+			if id, ok := cur.Node().(*dst.Ident); ok && id.Name == s.Name {
+				if sel, ok := cur.Parent().(*dst.SelectorExpr); !ok || sel.Sel != id {
+					used = true
+				}
+			}
+			return !used
+		}, nil)
+		if used {
+			return fmt.Errorf("%s is used outside its methods in %s; move that use into a test or helper method first", s.Name, name)
+		}
+	}
 	origin.changed = true
 	target.changed = true
+	target.owners = append(target.owners, owner)
 	return nil
+}
+
+func sortedNames(files map[string]*sourceFile) []string {
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func reserved(name string) bool {
@@ -830,6 +885,23 @@ func subtestCall(node dst.Node, sel *dst.SelectorExpr) *dst.FuncLit {
 		return nil
 	}
 	return lit
+}
+
+// goUses reports whether a go statement in body refers to one of refs.
+func goUses(body *dst.BlockStmt, refs map[*dst.Ident]bool) bool {
+	found := false
+	dst.Inspect(body, func(n dst.Node) bool {
+		if g, ok := n.(*dst.GoStmt); ok {
+			dst.Inspect(g, func(n dst.Node) bool {
+				if id, ok := n.(*dst.Ident); ok && refs[id] {
+					found = true
+				}
+				return !found
+			})
+		}
+		return !found
+	})
+	return found
 }
 
 // isCallOf reports whether node calls fun with n arguments.
@@ -855,8 +927,47 @@ func qualified(pkg, name string) dst.Expr {
 func selector(x dst.Expr, name string) *dst.SelectorExpr {
 	return &dst.SelectorExpr{X: x, Sel: dst.NewIdent(name)}
 }
-func helperCall() dst.Stmt {
-	return &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(selector(dst.NewIdent("f"), "t"), "Helper")}}
+func helperCall(n names) dst.Stmt {
+	return &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(selector(dst.NewIdent(n.f), "t"), "Helper")}}
+}
+
+// names are the generated fixture variable and *testing.T parameter for one
+// suite: f and t, unless a moved method already uses that name for something
+// else.
+type names struct{ f, t string }
+
+func pickNames(methods map[string]movedMethod) (names, error) {
+	used := map[string]bool{}
+	for _, m := range methods {
+		refs := receiverReferences(m)
+		dstutil.Apply(m.fn, func(cur *dstutil.Cursor) bool {
+			id, ok := cur.Node().(*dst.Ident)
+			if !ok || refs[id] {
+				return true
+			}
+			if sel, ok := cur.Parent().(*dst.SelectorExpr); ok && sel.Sel == id {
+				return true
+			}
+			if kv, ok := cur.Parent().(*dst.KeyValueExpr); ok && kv.Key == id {
+				return true
+			}
+			used[id.Name] = true
+			return true
+		}, nil)
+	}
+	first := func(candidates ...string) string {
+		for _, c := range candidates {
+			if !used[c] {
+				return c
+			}
+		}
+		return ""
+	}
+	n := names{f: first("f", "fx", "fixture"), t: first("t", "tt", "test")}
+	if n.f == "" || n.t == "" {
+		return n, fmt.Errorf("every candidate name for the fixture variable or its t is already in use")
+	}
+	return n, nil
 }
 
 // prepend inserts statements at the start of body and puts every statement on
@@ -961,7 +1072,7 @@ func receiverReferences(m movedMethod) map[*dst.Ident]bool {
 	})
 	return refs
 }
-func validateBody(m movedMethod, allowed map[string]bool) error {
+func validateBody(m movedMethod, allowed map[string]bool, names names) error {
 	refs := receiverReferences(m)
 	var problem error
 	dstutil.Apply(m.fn, func(cur *dstutil.Cursor) bool {
@@ -973,7 +1084,7 @@ func validateBody(m movedMethod, allowed map[string]bool) error {
 			if refs[n] {
 				return true
 			}
-			if n.Name != "f" && n.Name != "t" {
+			if n.Name != names.f && n.Name != names.t {
 				return true
 			}
 			if parent, ok := cur.Parent().(*dst.SelectorExpr); ok && parent.Sel == n {
@@ -989,8 +1100,14 @@ func validateBody(m movedMethod, allowed map[string]bool) error {
 				return true
 			}
 			if n.Sel.Name == "Run" || n.Sel.Name == "Assert" {
-				if subtestCall(cur.Parent(), n) == nil && !(n.Sel.Name == "Assert" && isCallOf(cur.Parent(), n, 0)) {
+				lit := subtestCall(cur.Parent(), n)
+				if lit == nil && !(n.Sel.Name == "Assert" && isCallOf(cur.Parent(), n, 0)) {
 					problem = fmt.Errorf("method %s uses %s.%s in a form that cannot be converted", m.fn.Name.Name, id.Name, n.Sel.Name)
+				}
+				// withT swaps the fixture's t back when the subtest returns; a
+				// goroutine still using the fixture then would race with it.
+				if lit != nil && goUses(lit.Body, refs) {
+					problem = fmt.Errorf("method %s starts a goroutine that uses %s inside %s.Run, which would race with the subtest's end", m.fn.Name.Name, id.Name, id.Name)
 				}
 				return true
 			}
@@ -1002,7 +1119,7 @@ func validateBody(m movedMethod, allowed map[string]bool) error {
 	}, nil)
 	return problem
 }
-func rewriteBody(m movedMethod, test bool, testingName string) {
+func rewriteBody(m movedMethod, test bool, testingName string, n names) {
 	refs := receiverReferences(m)
 	dstutil.Apply(m.fn.Body, func(cur *dstutil.Cursor) bool {
 		if call, ok := cur.Node().(*dst.CallExpr); ok {
@@ -1012,17 +1129,17 @@ func rewriteBody(m movedMethod, test bool, testingName string) {
 					// the same suite pointed at the subtest's t, so the fixture is
 					// kept and only its t is swapped for the subtest.
 					if lit := subtestCall(call, sel); lit != nil {
-						var current dst.Expr = selector(dst.NewIdent("f"), "t")
+						var current dst.Expr = selector(dst.NewIdent(n.f), "t")
 						if test {
-							current = dst.NewIdent("t")
+							current = dst.NewIdent(n.t)
 						}
 						call.Fun = selector(current, "Run")
-						lit.Type.Params = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent("t")}, Type: &dst.StarExpr{X: qualified(testingName, "T")}}}}
-						prepend(lit.Body, &dst.DeferStmt{Call: &dst.CallExpr{Fun: &dst.CallExpr{Fun: selector(dst.NewIdent("f"), "withT"), Args: []dst.Expr{dst.NewIdent("t")}}}})
+						lit.Type.Params = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.t)}, Type: &dst.StarExpr{X: qualified(testingName, "T")}}}}
+						prepend(lit.Body, &dst.DeferStmt{Call: &dst.CallExpr{Fun: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "withT"), Args: []dst.Expr{dst.NewIdent(n.t)}}}})
 						return true
 					}
 					if sel.Sel.Name == "Assert" && len(call.Args) == 0 {
-						replacement := selector(dst.NewIdent("f"), "Assertions")
+						replacement := selector(dst.NewIdent(n.f), "Assertions")
 						*replacement.Decorations() = *call.Decorations()
 						cur.Replace(replacement)
 						return false
@@ -1031,9 +1148,9 @@ func rewriteBody(m movedMethod, test bool, testingName string) {
 			}
 			if sel, ok := call.Fun.(*dst.SelectorExpr); ok && sel.Sel.Name == "T" {
 				if id, ok := sel.X.(*dst.Ident); ok && refs[id] && len(call.Args) == 0 {
-					var replacement dst.Expr = selector(dst.NewIdent("f"), "t")
+					var replacement dst.Expr = selector(dst.NewIdent(n.f), "t")
 					if test {
-						replacement = dst.NewIdent("t")
+						replacement = dst.NewIdent(n.t)
 					}
 					*replacement.Decorations() = *call.Decorations()
 					cur.Replace(replacement)
@@ -1043,16 +1160,16 @@ func rewriteBody(m movedMethod, test bool, testingName string) {
 		}
 		if sel, ok := cur.Node().(*dst.SelectorExpr); ok && sel.Sel.Name == "T" {
 			if id, ok := sel.X.(*dst.Ident); ok && refs[id] {
-				var value dst.Expr = selector(dst.NewIdent("f"), "t")
+				var value dst.Expr = selector(dst.NewIdent(n.f), "t")
 				if test {
-					value = dst.NewIdent("t")
+					value = dst.NewIdent(n.t)
 				}
 				cur.Replace(&dst.FuncLit{Type: &dst.FuncType{Params: &dst.FieldList{}, Results: &dst.FieldList{List: []*dst.Field{{Type: &dst.StarExpr{X: qualified(testingName, "T")}}}}}, Body: &dst.BlockStmt{List: []dst.Stmt{&dst.ReturnStmt{Results: []dst.Expr{value}}}}})
 				return false
 			}
 		}
 		if id, ok := cur.Node().(*dst.Ident); ok && refs[id] {
-			id.Name = "f"
+			id.Name = n.f
 		}
 		return true
 	}, nil)
@@ -1151,19 +1268,28 @@ func addStdImport(f *sourceFile, importPath string) {
 }
 
 func finishImports(f *sourceFile) error {
+	// Print and reparse so go/parser's scope resolution tells a package
+	// qualifier from a local variable of the same name, such as queue.Push()
+	// on a local queue.
+	var printed bytes.Buffer
+	if err := decorator.Fprint(&printed, f.tree); err != nil {
+		return err
+	}
+	parsed, err := parser.ParseFile(token.NewFileSet(), "", printed.Bytes(), 0)
+	if err != nil {
+		return err
+	}
 	used := map[string]bool{}
-	dst.Inspect(f.tree, func(n dst.Node) bool {
-		if g, ok := n.(*dst.GenDecl); ok && g.Tok == token.IMPORT {
-			return false
-		}
-		if sel, ok := n.(*dst.SelectorExpr); ok {
-			if id, ok := sel.X.(*dst.Ident); ok {
+	ast.Inspect(parsed, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Obj == nil {
 				used[id.Name] = true
 			}
 		}
 		return true
 	})
 	keep := map[*dst.ImportSpec]bool{}
+	byName := map[string]string{}
 	for _, im := range f.tree.Imports {
 		p, err := strconv.Unquote(im.Path.Value)
 		if err != nil {
@@ -1177,6 +1303,12 @@ func finishImports(f *sourceFile) error {
 			if name != "." && name != "_" && !used[name] {
 				continue
 			}
+		}
+		if name, err := importName(im); err == nil && name != "." && name != "_" {
+			if other, ok := byName[name]; ok && other != p {
+				return fmt.Errorf("%s and %s are both imported as %s", other, p, name)
+			}
+			byName[name] = p
 		}
 		keep[im] = true
 	}

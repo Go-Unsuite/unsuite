@@ -13,10 +13,10 @@ import (
 
 // migrationRepository copies the module manifest and one sample file into an
 // isolated module root.
-func migrationRepository(t *testing.T, sample string) string {
+func migrationRepository(t *testing.T, samples ...string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"../../go.mod", "../../go.sum", sample} {
+	for _, name := range append([]string{"../../go.mod", "../../go.sum"}, samples...) {
 		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
@@ -294,6 +294,62 @@ func TestMigrateVerifyKeepsFlakyTestsSequential(t *testing.T) {
 	}
 }
 
+func TestMigrateVerifyMakesPackageSequentialWhenRetryStillFails(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, "../../testdata/migrate/flakyround/sample_test.go")
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--parallelize", "--verify", "--write", "--json")
+	requireCode(t, r, 1)
+	var report struct {
+		Verification []any `json:"verification"`
+		Flaky        []struct {
+			Tests []string `json:"tests"`
+		} `json:"flaky"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, r.stdout)
+	}
+	if len(report.Verification) != 0 {
+		t.Errorf("the package must pass once sequential, not roll back: %v", report.Verification)
+	}
+	want := []string{"TestLate", "TestLateWriter", "TestOwner", "TestWriter"}
+	if len(report.Flaky) != 1 || !reflect.DeepEqual(report.Flaky[0].Tests, want) {
+		t.Errorf("flaky = %+v, want one package with %v", report.Flaky, want)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "sample_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), "t.Parallel()") {
+		t.Errorf("no test may stay parallel:\n%s", got)
+	}
+}
+
+func TestMigrateLeavesSuitesUnchangedWhenConversionWouldBreakThem(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, "../../testdata/migrate/rejects/sample_test.go", "../../testdata/migrate/rejects/other_test.go")
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--verify", "--write")
+	requireCode(t, r, 1)
+	for _, want := range []string{
+		"unchanged suite BenchSuite (sample_test.go:31:6)\n  rewrite: BenchSuite is used outside its methods in sample_test.go",
+		"unchanged suite GoSuite (sample_test.go:45:6)\n  rewrite: method TestLeak starts a goroutine that uses s inside s.Run",
+		"unchanged suite ClashSuite (sample_test.go:59:6)\n  rewrite: imports in clash_test.go:",
+		"wrote 2 files",
+	} {
+		if !strings.Contains(r.stderr, want) {
+			t.Errorf("stderr missing %q:\n%s", want, r.stderr)
+		}
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "prune_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(got), `"strings"`) {
+		t.Errorf("a local variable named strings must not keep the strings import:\n%s", got)
+	}
+}
+
 func TestMigrateSuiteSetupRunsOnceAndTearDownInTestMain(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
@@ -315,19 +371,19 @@ func TestMigrateSuiteSetupRunsOnceAndTearDownInTestMain(t *testing.T) {
 	}
 }
 
-func TestMigrateSuiteRunAndSetupTestCallsBecomeSubtestsAndEmptiedFileIsRemoved(t *testing.T) {
+func TestMigrateSuiteRunSetupTestCallsAndNameClashes(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
 	dir := migrationRepository(t, "../../testdata/migrate/suiterun/sample_test.go")
 	r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify", "--parallelize")
 	requireCode(t, r, 0)
-	if !strings.Contains(r.stderr, "wrote 2 files, removed 1 file") {
+	if !strings.Contains(r.stderr, "wrote 3 files, removed 1 file") {
 		t.Errorf("summary must count the removed file: %s", r.stderr)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sample_test.go")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("sample_test.go held only the suite and must be removed: %v", err)
 	}
-	for _, name := range []string{"counter_test.go", "reset_test.go"} {
+	for _, name := range []string{"counter_test.go", "reset_test.go", "clash_test.go"} {
 		got, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)

@@ -16,8 +16,11 @@ example a hook declaring `f`, the generated fixture variable).
 
 A conversion has:
 
-- `new_file`: the destination in the source directory, from the lowercase suite
-  stem plus `_test.go`. The stem removes the final `Suite` suffix.
+- `new_file`: the destination in the source directory, from the suite stem in
+  snake case plus `_test.go`. The stem removes a final `Suite`, then a final
+  `Test`: `ProviderRepositoryTestSuite` moves to `provider_repository_test.go`,
+  with fixture `providerRepositoryFixture` and tests named
+  `TestProviderRepository_<Method>`.
 - `rewrite_original`: present and true when `new_file` equals the original file.
   This rewrites only the suite declarations in place, preserving other code.
   Otherwise only the suite code moves to the destination, and a source file

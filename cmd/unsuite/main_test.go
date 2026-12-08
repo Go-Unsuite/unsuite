@@ -943,6 +943,7 @@ func TestAC3_AnalyzeReportOnlyConstructsRemainUnconverted(t *testing.T) {
 		{"indirecthook", "IndirectSuite", "SetupSuite"},
 		{"hookargument", "HookSuite", "BeforeTest"},
 		{"teardown", "TeardownSuite", "SetupSuite"},
+		{"entrywork", "WorkSuite", "does more than run"},
 	} {
 		t.Run(tc.sample, func(t *testing.T) {
 			r := analyzeFixture(t, binary, tc.sample, true)

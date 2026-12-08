@@ -55,16 +55,14 @@ func (s *OnceSuite) SetupSuite() { s.n = 7 }
 func (s *OnceSuite) TestN()      { s.Equal(7, s.n) }
 func TestOnce(t *testing.T)      { suite.Run(t, new(OnceSuite)) }
 
-// ShadowSuite's hook declares f, the name generated code uses for the fixture,
-// so it stays unchanged while the other suites convert.
+// ShadowSuite passes a method value to s.Run, which the rewriter cannot
+// convert, so it stays unchanged while the other suites convert.
 type ShadowSuite struct {
 	suite.Suite
 	name string
 }
 
-func (s *ShadowSuite) SetupTest() {
-	f := "shadow"
-	s.name = f
-}
-func (s *ShadowSuite) TestName() { s.Equal("shadow", s.name) }
-func TestShadow(t *testing.T)    { suite.Run(t, new(ShadowSuite)) }
+func (s *ShadowSuite) SetupTest() { s.name = "shadow" }
+func (s *ShadowSuite) check()     { s.Equal("shadow", s.name) }
+func (s *ShadowSuite) TestName()  { s.Run("name", s.check) }
+func TestShadow(t *testing.T)     { suite.Run(t, new(ShadowSuite)) }

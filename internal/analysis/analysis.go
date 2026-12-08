@@ -312,6 +312,20 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 					add("R005", "warning", st.Name, "", st.Position, "Use of testify/mock is left in place; each converted test builds its own mock in its fixture.", "No change needed; replace testify/mock with a per-test fake later if you want plain Go tests.")
 				}
 			}
+			for _, entry := range s.EntryPoints {
+				for _, ep := range discovered.Packages {
+					if ep.Path != entry.Package {
+						continue
+					}
+					for _, fn := range ep.Functions {
+						if fn.Name == entry.Name && receiver(fn.Object) == "" && fn.Position == entry.Position {
+							if extra := entryWork(fn.Declaration); extra != nil {
+								report("R006", ep.Position(extra.Pos()), "Entry point "+entry.Name+" does more than run "+st.Name+"; that work would be lost when the entry point is removed.", "Move the work in "+entry.Name+" into SetupSuite/SetupTest (and teardown into TearDownSuite/TearDownTest), leaving only suite.Run(t, new("+st.Name+")).")
+							}
+						}
+					}
+				}
+			}
 		}
 		// Compute local call reachability so helpers and lifecycle hooks affect the
 		// tests that execute them, without flagging unrelated ordinary functions.
@@ -1163,4 +1177,43 @@ func functionKey(fn *types.Func) string {
 		}
 	}
 	return key + fn.Name()
+}
+
+// entryWork returns the first statement of a suite entry point other than
+// suite.Run(t, new(S)), suite.Run(t, &S{}) and t.Parallel(), or nil when the
+// entry point only runs the suite.
+func entryWork(decl *ast.FuncDecl) ast.Node {
+	for _, stmt := range decl.Body.List {
+		e, ok := stmt.(*ast.ExprStmt)
+		if !ok {
+			return stmt
+		}
+		call, ok := e.X.(*ast.CallExpr)
+		if !ok {
+			return stmt
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return stmt
+		}
+		switch {
+		case sel.Sel.Name == "Parallel" && len(call.Args) == 0:
+		case sel.Sel.Name == "Run" && len(call.Args) == 2:
+			switch arg := call.Args[1].(type) {
+			case *ast.CallExpr: // new(S)
+				if id, ok := arg.Fun.(*ast.Ident); !ok || id.Name != "new" {
+					return arg
+				}
+			case *ast.UnaryExpr: // &S{}
+				if lit, ok := arg.X.(*ast.CompositeLit); !ok || len(lit.Elts) > 0 {
+					return arg
+				}
+			default:
+				return arg
+			}
+		default:
+			return stmt
+		}
+	}
+	return nil
 }

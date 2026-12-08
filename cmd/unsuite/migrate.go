@@ -127,7 +127,10 @@ func migrate(o options, patterns []string) error {
 			}
 			remaining = append(remaining, f)
 		}
-		if len(retry) > 0 {
+		// If the package still fails, other parallel tests interfere with each
+		// other too (for example through shared files), so every test this run
+		// made parallel there goes back to sequential for a last try.
+		for round := 0; len(retry) > 0; round++ {
 			if result, err = apply(sources, planned); err != nil {
 				return err
 			}
@@ -136,16 +139,29 @@ func migrate(o options, patterns []string) error {
 			if err != nil {
 				return err
 			}
+			next := map[string]flaky{}
 			for _, f := range again {
+				if round == 0 && f.Step == "test" && !f.AlreadyFailing {
+					if tests := sequentialize(planned, f.Package, nil); len(tests) > 0 {
+						fl := retry[f.Package]
+						fl.Tests = append(fl.Tests, tests...)
+						sort.Strings(fl.Tests)
+						next[f.Package] = fl
+						continue
+					}
+				}
 				delete(retry, f.Package)
 				remaining = append(remaining, f)
 			}
-			for _, f := range retry {
-				flakes = append(flakes, f)
+			for pkg, f := range retry {
+				if _, ok := next[pkg]; !ok {
+					flakes = append(flakes, f)
+				}
 			}
-			sort.Slice(flakes, func(i, j int) bool { return flakes[i].Package < flakes[j].Package })
-			sort.Slice(remaining, func(i, j int) bool { return remaining[i].Package < remaining[j].Package })
+			retry = next
 		}
+		sort.Slice(flakes, func(i, j int) bool { return flakes[i].Package < flakes[j].Package })
+		sort.Slice(remaining, func(i, j int) bool { return remaining[i].Package < remaining[j].Package })
 		failures = remaining
 		failed := map[string]bool{}
 		for _, f := range failures {
@@ -241,7 +257,10 @@ func failingTests(output string) map[string]bool {
 // package directory, including their subtests, and returns the tests it
 // changed in sorted order. None means the failure was not caused by
 // parallelism this run added.
+// sequentialize turns off t.Parallel() for the named tests in pkg, or for
+// every test there when names is nil, and returns the tests it changed.
 func sequentialize(planned *plan.Report, pkg string, names map[string]bool) []string {
+	all := names == nil
 	changed := []string{}
 	for i := range planned.Files {
 		f := &planned.Files[i]
@@ -253,7 +272,7 @@ func sequentialize(planned *plan.Report, pkg string, names map[string]bool) []st
 				continue
 			}
 			for j := range s.Conversion.Tests {
-				if test := &s.Conversion.Tests[j]; names[test.Name] && test.Parallel {
+				if test := &s.Conversion.Tests[j]; (all || names[test.Name]) && test.Parallel {
 					test.Parallel = false
 					changed = append(changed, test.Name)
 				}
@@ -261,7 +280,7 @@ func sequentialize(planned *plan.Report, pkg string, names map[string]bool) []st
 		}
 		for j := range f.Tests {
 			test := &f.Tests[j]
-			if !names[test.Name] {
+			if !all && !names[test.Name] {
 				continue
 			}
 			was := test.Parallel

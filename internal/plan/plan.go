@@ -381,18 +381,50 @@ func sortJSON[T any](values []T) {
 	})
 }
 
+// suiteStem drops a final Suite, then a final Test, keeping the name when
+// nothing would be left: ApplicationTestSuite becomes Application.
+func suiteStem(name string) string {
+	stem := name
+	for _, suffix := range []string{"Suite", "Test"} {
+		if trimmed := strings.TrimSuffix(stem, suffix); trimmed != "" {
+			stem = trimmed
+		}
+	}
+	return stem
+}
+
+// lowerInitial lowercases a leading word or acronym: HTTPClient becomes
+// httpClient and Rewards becomes rewards.
+func lowerInitial(name string) string {
+	r := []rune(name)
+	for i := range r {
+		if !unicode.IsUpper(r[i]) || (i > 0 && i+1 < len(r) && unicode.IsLower(r[i+1])) {
+			break
+		}
+		r[i] = unicode.ToLower(r[i])
+	}
+	return string(r)
+}
+
+// snake turns ProviderRepository into provider_repository and HTTPClient
+// into http_client, the usual Go file naming.
+func snake(name string) string {
+	r := []rune(name)
+	var b strings.Builder
+	for i, c := range r {
+		if i > 0 && unicode.IsUpper(c) && (!unicode.IsUpper(r[i-1]) || (i+1 < len(r) && unicode.IsLower(r[i+1]))) {
+			b.WriteByte('_')
+		}
+		b.WriteRune(unicode.ToLower(c))
+	}
+	return b.String()
+}
+
 func conversion(s model.Suite) *Conversion {
-	stem := strings.TrimSuffix(s.Name, "Suite")
-	if stem == "" {
-		stem = s.Name
-	}
-	letters := []rune(stem)
-	if len(letters) > 0 {
-		letters[0] = unicode.ToLower(letters[0])
-	}
-	fixture := string(letters) + "Fixture"
+	stem := suiteStem(s.Name)
+	fixture := lowerInitial(stem) + "Fixture"
 	c := &Conversion{
-		NewFile: path.Join(path.Dir(s.Position.File), strings.ToLower(stem)+"_test.go"),
+		NewFile: path.Join(path.Dir(s.Position.File), snake(stem)+"_test.go"),
 		Fixture: Fixture{Type: fixture, Constructor: "new" + capitalized(stem) + "Fixture", Fields: []model.Field{}},
 		Hooks:   []Hook{}, Helpers: append([]model.Method{}, s.Helpers...), Tests: []SuiteTest{}, EntryPoints: append([]model.Test{}, s.EntryPoints...),
 	}
