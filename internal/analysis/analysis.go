@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mchau/unsuite/internal/load"
 	"github.com/mchau/unsuite/internal/model"
 	"golang.org/x/mod/modfile"
 	goanalysis "golang.org/x/tools/go/analysis"
@@ -26,6 +27,9 @@ type Report struct {
 	Findings []model.Finding `json:"findings"`
 	Suites   []Suite         `json:"suites"`
 	Tests    []Test          `json:"tests"`
+	// Skipped lists matched packages left out because they do not load or
+	// type-check. The CLI fills it in; analysis itself never sees them.
+	Skipped []load.Skipped `json:"skipped,omitempty"`
 }
 
 type Suite struct {

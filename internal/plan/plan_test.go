@@ -28,7 +28,7 @@ func input(t *testing.T, samples ...string) (*model.Report, *analysis.Report) {
 	for i, sample := range samples {
 		patterns[i] = "./testdata/plan/" + sample
 	}
-	packages, err := load.Packages(context.Background(), root, patterns)
+	packages, _, err := load.Packages(context.Background(), root, patterns)
 	if err != nil {
 		t.Fatalf("load planning samples: %v", err)
 	}

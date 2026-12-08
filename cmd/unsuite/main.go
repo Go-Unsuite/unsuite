@@ -126,7 +126,7 @@ func execute(args []string) error {
 		if err != nil {
 			return fmt.Errorf("analyze: working directory: %w", err)
 		}
-		packages, err := load.Packages(context.Background(), dir, f.Args())
+		packages, skipped, err := load.Packages(context.Background(), dir, f.Args())
 		if err != nil {
 			return err
 		}
@@ -135,20 +135,30 @@ func execute(args []string) error {
 			return err
 		}
 		result := analysis.AnalyzeWithOptions(report, analysis.Options{Trust: o.Trust, Dir: dir, Context: context.Background()})
+		result.Skipped = skipped
 		if o.JSON {
 			err = json.NewEncoder(os.Stdout).Encode(result)
 		} else {
 			err = printReport(result)
+			noteSkipped(skipped)
 		}
 		if err != nil {
 			return err
 		}
-		if result.HasBlockers() {
+		if result.HasBlockers() || len(skipped) > 0 {
 			return errBlockers
 		}
 		return nil
 	}
 	return migrate(o, f.Args())
+}
+
+// noteSkipped tells, on stderr, which packages were left out and why.
+func noteSkipped(skipped []load.Skipped) {
+	for _, s := range skipped {
+		first, _, _ := strings.Cut(s.Error, "\n")
+		fmt.Fprintf(os.Stderr, "skipped package %s: it does not load: %s\n", s.Package, first)
+	}
 }
 
 func printReport(report *analysis.Report) error {

@@ -17,7 +17,7 @@ func TestAC1_LoadTestFilesWithFullTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packages, err := load.Packages(context.Background(), dir, []string{"./testdata/discovery/plain"})
+	packages, _, err := load.Packages(context.Background(), dir, []string{"./testdata/discovery/plain"})
 	if err != nil {
 		t.Fatalf("load valid sample: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestLoaderRecordsTargetTypesSizes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := load.Packages(context.Background(), root, []string{"./testdata/analyze/clean"})
+	loaded, _, err := load.Packages(context.Background(), root, []string{"./testdata/analyze/clean"})
 	if err != nil {
 		t.Fatal(err)
 	}

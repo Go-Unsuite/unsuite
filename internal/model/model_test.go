@@ -18,7 +18,7 @@ func TestAC2_ExactFieldAccessAndMethodCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packages, err := load.Packages(context.Background(), dir, []string{"./testdata/discovery/helpers", "./testdata/discovery/hooks"})
+	packages, _, err := load.Packages(context.Background(), dir, []string{"./testdata/discovery/helpers", "./testdata/discovery/hooks"})
 	if err != nil {
 		t.Fatalf("load valid suites including test files: %v", err)
 	}
@@ -80,7 +80,7 @@ func discoverFixture(t *testing.T, fixture string) *model.Report {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packages, err := load.Packages(context.Background(), dir, []string{"./testdata/discovery/" + fixture})
+	packages, _, err := load.Packages(context.Background(), dir, []string{"./testdata/discovery/" + fixture})
 	if err != nil {
 		t.Fatalf("load %s fixture: %v", fixture, err)
 	}
@@ -183,7 +183,7 @@ func TestDiscoveryPreservesLoaderMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := load.Packages(context.Background(), root, []string{"./testdata/analyze/clean"})
+	loaded, _, err := load.Packages(context.Background(), root, []string{"./testdata/analyze/clean"})
 	if err != nil {
 		t.Fatal(err)
 	}

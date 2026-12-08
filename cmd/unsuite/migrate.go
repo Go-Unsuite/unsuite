@@ -35,6 +35,8 @@ type migrateReport struct {
 	// sequential and the package migrated.
 	Flaky   []flaky  `json:"flaky"`
 	Changes []change `json:"changes"`
+	// Skipped lists matched packages left out because they do not load.
+	Skipped []load.Skipped `json:"skipped,omitempty"`
 }
 
 // flaky records tests kept sequential because they failed under
@@ -69,7 +71,7 @@ func migrate(o options, patterns []string) error {
 		return fmt.Errorf("migrate: working directory: %w", err)
 	}
 	ctx := context.Background()
-	packages, err := load.Packages(ctx, dir, patterns)
+	packages, skipped, err := load.Packages(ctx, dir, patterns)
 	if err != nil {
 		return err
 	}
@@ -183,14 +185,15 @@ func migrate(o options, patterns []string) error {
 		}
 	}
 	if o.JSON {
-		err = json.NewEncoder(os.Stdout).Encode(migrateReport{Schema: 1, Settings: o, Plan: planned, Diagnostics: result.Diagnostics, Verification: failures, Flaky: flakes, Changes: changes})
+		err = json.NewEncoder(os.Stdout).Encode(migrateReport{Schema: 1, Settings: o, Plan: planned, Diagnostics: result.Diagnostics, Verification: failures, Flaky: flakes, Changes: changes, Skipped: skipped})
 	} else {
 		err = printMigration(o, changes, result.Diagnostics, failures, flakes)
+		noteSkipped(skipped)
 	}
 	if err != nil {
 		return err
 	}
-	if len(result.Diagnostics) > 0 || len(failures) > 0 || len(flakes) > 0 || analyzed.HasBlockers() {
+	if len(result.Diagnostics) > 0 || len(failures) > 0 || len(flakes) > 0 || len(skipped) > 0 || analyzed.HasBlockers() {
 		return errBlockers
 	}
 	return nil

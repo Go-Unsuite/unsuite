@@ -9,6 +9,7 @@ import (
 	"go/version"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -27,23 +28,33 @@ type Package struct {
 	TypesSizes types.Sizes
 }
 
+// Skipped is a matched package left out because it does not load or
+// type-check, such as one embedding build output that is not checked in.
+type Skipped struct {
+	Package string `json:"package"`
+	Error   string `json:"error"`
+}
+
 // Packages loads patterns relative to dir, defaulting to ./... for no patterns.
-// Load, compilation, invalid-pattern and no-match errors return no packages.
-// Loading only reads the analyzed code.
-func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, error) {
+// Like go test, it ignores packages whose files build constraints exclude. A
+// package that fails to load or type-check, with its test variants, is left
+// out and returned in skipped; if no package loads, or a pattern is invalid or
+// matches nothing, Packages returns an error. Loading only reads the analyzed
+// code.
+func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, []Skipped, error) {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
 	for _, pattern := range patterns {
 		if strings.HasPrefix(pattern, "-") {
-			return nil, fmt.Errorf("load packages: flags go before patterns: %q", pattern)
+			return nil, nil, fmt.Errorf("load packages: flags go before patterns: %q", pattern)
 		}
 	}
 	goenv := exec.CommandContext(ctx, "go", "env", "GOVERSION")
 	goenv.Dir = dir
 	if out, err := goenv.Output(); err == nil {
 		if err := checkToolchain(strings.TrimSpace(string(out)), runtime.Version()); err != nil {
-			return nil, fmt.Errorf("load packages: %w", err)
+			return nil, nil, fmt.Errorf("load packages: %w", err)
 		}
 	}
 	loaded, err := packages.Load(&packages.Config{
@@ -53,13 +64,16 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
 	}, patterns...)
 	if err != nil {
-		return nil, fmt.Errorf("load packages: %w", err)
+		return nil, nil, fmt.Errorf("load packages: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("load packages: %w", err)
+		return nil, nil, fmt.Errorf("load packages: %w", err)
 	}
-	var diagnostics []string
-	packages.Visit(loaded, nil, func(p *packages.Package) {
+	// Errors are grouped by package path, so a failing test variant also
+	// leaves out the package it belongs to.
+	failed := map[string][]string{}
+	excluded := map[string]bool{}
+	for _, p := range loaded {
 		for _, err := range p.Errors {
 			// Without NeedDeps, go list compiles packages with gc for export data
 			// and reports gc output ("# pkg ...") as a list error. Roots are still
@@ -69,20 +83,17 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 			if err.Kind == packages.ListError && strings.HasPrefix(err.Msg, "# ") {
 				continue
 			}
-			diagnostics = append(diagnostics, err.Error())
+			if strings.Contains(err.Msg, "build constraints exclude all Go files") {
+				excluded[group(p)] = true
+				continue
+			}
+			failed[group(p)] = append(failed[group(p)], err.Error())
 		}
-	})
-	if len(diagnostics) > 0 {
-		sort.Strings(diagnostics)
-		return nil, fmt.Errorf("load packages: %s", strings.Join(diagnostics, "\n"))
 	}
-	if len(loaded) == 0 {
-		return nil, fmt.Errorf("load packages: no packages matched %s", strings.Join(patterns, " "))
-	}
-	result := make([]*Package, 0, len(loaded))
+	var result []*Package
 	for _, p := range loaded {
 		// The generated test executable contains no user declarations.
-		if testMain(p) {
+		if testMain(p) || failed[group(p)] != nil || (excluded[group(p)] && len(p.Syntax) == 0) {
 			continue
 		}
 		result = append(result, &Package{
@@ -91,8 +102,29 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, e
 			TypesSizes: p.TypesSizes,
 		})
 	}
+	var all []string
+	skipped := []Skipped{}
+	for path, errs := range failed {
+		sort.Strings(errs)
+		errs = slices.Compact(errs)
+		all = append(all, errs...)
+		skipped = append(skipped, Skipped{Package: path, Error: strings.Join(errs, "\n")})
+	}
+	sort.Slice(skipped, func(i, j int) bool { return skipped[i].Package < skipped[j].Package })
+	if len(result) == 0 {
+		if len(all) > 0 {
+			sort.Strings(all)
+			return nil, nil, fmt.Errorf("load packages: %s", strings.Join(all, "\n"))
+		}
+		return nil, nil, fmt.Errorf("load packages: no packages matched %s", strings.Join(patterns, " "))
+	}
 	sort.Slice(result, func(i, j int) bool { return result[i].ID < result[j].ID })
-	return result, nil
+	return result, skipped, nil
+}
+
+// group is the package path a package and its test variants share.
+func group(p *packages.Package) string {
+	return strings.TrimSuffix(strings.TrimSuffix(p.PkgPath, ".test"), "_test")
 }
 
 // testMain reports whether p is the generated test executable, which contains

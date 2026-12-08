@@ -18,7 +18,7 @@ func TestAC3_AnalyzeWithOptionsHonorsExactTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	packages, err := load.Packages(context.Background(), root, []string{"./testdata/analyze/safetytrust"})
+	packages, _, err := load.Packages(context.Background(), root, []string{"./testdata/analyze/safetytrust"})
 	if err != nil {
 		t.Fatalf("load local fixture: %v", err)
 	}

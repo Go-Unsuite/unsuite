@@ -67,7 +67,7 @@ func write(t *testing.T, p string, b []byte) {
 func applyCase(t *testing.T, name string) *rewrite.Result {
 	t.Helper()
 	dir := filepath.Join(root(t), "testdata/rewrite", name, "before")
-	packages, err := load.Packages(context.Background(), dir, []string{"."})
+	packages, _, err := load.Packages(context.Background(), dir, []string{"."})
 	if err != nil {
 		t.Fatalf("load before sample: %v", err)
 	}

@@ -373,6 +373,44 @@ func TestMigrateInPlaceSuiteGathersMethodsAndImportsFromOtherFiles(t *testing.T)
 	}
 }
 
+func TestBrokenAndExcludedPackagesDoNotStopTheRun(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t)
+	for name, source := range map[string]string{
+		"good/good_test.go":     "package good\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype GoodSuite struct{ suite.Suite }\n\nfunc (s *GoodSuite) TestOK() { s.True(true) }\n\nfunc TestGood(t *testing.T) { suite.Run(t, new(GoodSuite)) }\n",
+		"broken/broken_test.go": "package broken\n\nimport \"testing\"\n\nfunc TestBroken(t *testing.T) { missingSymbol() }\n",
+		"tagged/tagged.go":      "//go:build never\n\npackage tagged\n",
+	} {
+		if err := os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, command := range []string{"analyze", "migrate"} {
+		r := runUnsuite(t, binary, dir, "0", command, "--json", "./...")
+		requireCode(t, r, 1)
+		var report struct {
+			Skipped []struct{ Package, Error string } `json:"skipped"`
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+			t.Fatalf("%s: invalid JSON: %v\n%s", command, err, r.stdout)
+		}
+		if len(report.Skipped) != 1 || !strings.HasSuffix(report.Skipped[0].Package, "/broken") || !strings.Contains(report.Skipped[0].Error, "missingSymbol") {
+			t.Errorf("%s: skipped = %+v, want only the broken package", command, report.Skipped)
+		}
+		if !strings.Contains(r.stdout, "GoodSuite") {
+			t.Errorf("%s: the good package must still be handled:\n%s", command, r.stdout)
+		}
+	}
+	text := runUnsuite(t, binary, dir, "0", "migrate", "./...")
+	if !strings.Contains(text.stderr, "skipped package github.com/mchau/unsuite/broken: it does not load:") {
+		t.Errorf("text output must name the skipped package:\n%s", text.stderr)
+	}
+}
+
 func TestMigrateSuiteSetupRunsOnceAndTearDownInTestMain(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
