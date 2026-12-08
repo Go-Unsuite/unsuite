@@ -1,0 +1,120 @@
+package fixture
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// counterFixture holds a counter for each test.
+type counterFixture struct {
+	*assert.Assertions
+	t     *testing.T
+	count int
+}
+
+func newCounterFixture(t *testing.T) *counterFixture {
+	t.Helper()
+	f := &counterFixture{Assertions: assert.New(t), t: t}
+	f.count = 1
+	return f
+}
+
+func (f *counterFixture) Require() *require.Assertions {
+	return require.New(f.t)
+}
+
+// withT points f at a subtest's t and returns a func that restores the parent's.
+func (f *counterFixture) withT(t *testing.T) func() {
+	assertions, parent := f.Assertions, f.t
+	f.Assertions, f.t = assert.New(t), t
+	return func() { f.Assertions, f.t = assertions, parent }
+}
+
+func (f *counterFixture) checkPositive() {
+	f.t.Helper()
+	if f.count <= 0 {
+		f.t.Errorf("f.count = %v, want > 0", f.count)
+	}
+}
+
+func TestCounter_Increment(t *testing.T) {
+	t.Parallel()
+	f := newCounterFixture(t)
+	f.count++
+	if f.count != 2 {
+		t.Errorf("f.count = %v, want 2", f.count)
+	}
+	var err error
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	t.Run("again", func(t *testing.T) {
+		defer f.withT(t)()
+		f.count++
+		if f.count != 3 {
+			t.Errorf("f.count = %v, want 3", f.count)
+		}
+		if f.count <= 0 {
+			t.Errorf("f.count = %v, want > 0", f.count)
+		}
+	})
+	f.checkPositive()
+}
+
+// listFixture keeps its assertions: ElementsMatch has no plain form.
+type listFixture struct {
+	*assert.Assertions
+	t *testing.T
+}
+
+func newListFixture(t *testing.T) *listFixture {
+	t.Helper()
+	return &listFixture{Assertions: assert.New(t), t: t}
+}
+
+func TestList_Match(t *testing.T) {
+	t.Parallel()
+	f := newListFixture(t)
+	f.ElementsMatch([]int{1, 2}, []int{2, 1})
+	if got := len([]int{1}); got != 1 {
+		t.Errorf("len([]int{1}) = %d, want 1", got)
+	}
+}
+
+func TestCounter_Start(t *testing.T) {
+	t.Parallel()
+	newCounterFixture(t)
+	if 1 != 1 {
+		t.Errorf("1 = 1, want 1")
+	}
+}
+
+func TestCounter_Arguments(t *testing.T) {
+	t.Parallel()
+	f := newCounterFixture(t)
+	// f stays: the rewritten check still reads f.count.
+	if f.count != 1 {
+		t.Errorf("f.count = %v, want 1", f.count)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.Require().Positive(f.count)
+	}()
+	<-done
+}
+
+func TestCounter_Nested(t *testing.T) {
+	t.Parallel()
+	f := newCounterFixture(t)
+	if err := func() error {
+		if f.count <= 0 {
+			f.t.Fatalf("f.count = %v, want > 0", f.count)
+		}
+		return nil
+	}(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

@@ -144,7 +144,7 @@ func TestMigrateUnchangedSuiteExitsOne(t *testing.T) {
 func TestMigrateRefusesUnimplementedSettings(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
-	for _, flag := range []string{"--style=functions", "--assert=stdlib"} {
+	for _, flag := range []string{"--style=functions"} {
 		t.Run(flag, func(t *testing.T) {
 			t.Parallel()
 			dir := migrationRepository(t, rewardsSample)
@@ -159,6 +159,60 @@ func TestMigrateRefusesUnimplementedSettings(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMigrateAssertStdlib(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	t.Run("converted", func(t *testing.T) {
+		t.Parallel()
+		dir := migrationRepository(t, rewardsSample)
+		r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify", "--assert=stdlib")
+		requireCode(t, r, 0)
+		got, err := os.ReadFile(filepath.Join(dir, "rewards_test.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{`f.t.Errorf("reward = %v, want 7", reward)`, `t.Fatalf("reward is the zero value")`, "// close the connection\n\t\tif err := f.db.Close(); err != nil {"} {
+			if !strings.Contains(string(got), want) {
+				t.Errorf("missing %q in:\n%s", want, got)
+			}
+		}
+		if strings.Contains(string(got), "testify") {
+			t.Errorf("no testify import may remain:\n%s", got)
+		}
+	})
+	t.Run("kept", func(t *testing.T) {
+		t.Parallel()
+		dir := migrationRepository(t)
+		source := "package sample\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/suite\"\n)\n\ntype ListSuite struct{ suite.Suite }\n\nfunc (s *ListSuite) TestMatch() {\n\ts.ElementsMatch([]int{1, 2}, []int{2, 1})\n\ts.Len([]int{1}, 1)\n}\n\nfunc TestList(t *testing.T) { suite.Run(t, new(ListSuite)) }\n"
+		if err := os.WriteFile(filepath.Join(dir, "list_test.go"), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		text := runUnsuite(t, binary, dir, "0", "migrate", "--assert=stdlib")
+		requireCode(t, text, 1)
+		if !strings.Contains(text.stderr, "kept assert.ElementsMatch (list_test.go:") {
+			t.Errorf("text output must name the kept assertion:\n%s", text.stderr)
+		}
+		r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify", "--json", "--assert=stdlib")
+		requireCode(t, r, 1)
+		var report struct {
+			Assertions []struct{ Assertion, Reason string } `json:"assertions"`
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Assertions) != 1 || report.Assertions[0].Assertion != "assert.ElementsMatch" || report.Assertions[0].Reason == "" {
+			t.Errorf("assertions = %+v, want ElementsMatch kept with a reason", report.Assertions)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "list_test.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), "f.ElementsMatch(") || !strings.Contains(string(got), "if got := len([]int{1}); got != 1 {") {
+			t.Errorf("want ElementsMatch kept and Len rewritten:\n%s", got)
+		}
+	})
 }
 
 func TestMigrateVerifyWritesOnlyPassingPackages(t *testing.T) {

@@ -55,8 +55,21 @@ unchanged or analysis finds blockers.
 
 testify's assert, require, suite, and mock packages are trusted by default, so calls
 into them (and the packages they call) do not raise P007.
-`--style=functions` and `--assert=stdlib` are not implemented yet; a run that
-would change code with them fails without writing.
+`--style=functions` is not implemented yet; a run that would change code with
+it fails without writing.
+
+`--assert=stdlib` (or `assert: stdlib` in `.unsuite.yaml`) also rewrites the
+testify assertions in every test file the run changes into plain checks, such
+as `if n != 3 { t.Errorf("n = %v, want 3", n) }`, with `t.Fatalf` for
+`require`. Types pick the comparison testify actually makes: `!=` for basic
+values, `bytes.Equal` for `[]byte`, `reflect.DeepEqual` otherwise. A generated
+fixture whose assertions are all rewritten loses its embedded `Assertions` and
+`Require()`. Assertions without an exact equivalent (`ElementsMatch`,
+`JSONEq`, `Eventually`, `Nil` on an interface, an assertion whose result is
+used, and others) stay testify and are listed under `assertions` in the JSON
+output, with the reason, at their position in the rewritten file; the exit
+status is then 1. The spec's fixture assertion methods backed by the standard
+library were not built: inline checks report the failing line directly.
 
 `SetupSuite` runs once per package through `sync.Once`, and `TearDownSuite`
 moves to a generated `TestMain`, when their bodies allow it; otherwise both run

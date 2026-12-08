@@ -1,0 +1,17 @@
+package alias
+
+import (
+	stderrors "errors"
+	"io/fs"
+	"testing"
+)
+
+// errors takes the standard package's name, as goravel's own errors package
+// does, so the rewrite imports it as stderrors.
+var errors = []error{fs.ErrNotExist}
+
+func TestAlias(t *testing.T) {
+	if !stderrors.Is(errors[0], fs.ErrNotExist) {
+		t.Errorf("errors[0] = %v, want %v", errors[0], fs.ErrNotExist)
+	}
+}

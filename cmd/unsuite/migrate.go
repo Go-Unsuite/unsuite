@@ -19,6 +19,7 @@ import (
 	"github.com/mchau/unsuite/internal/model"
 	"github.com/mchau/unsuite/internal/plan"
 	"github.com/mchau/unsuite/internal/rewrite"
+	"github.com/mchau/unsuite/internal/stdlib"
 	"github.com/mchau/unsuite/internal/verify"
 	"github.com/pmezard/go-difflib/difflib"
 )
@@ -35,6 +36,9 @@ type migrateReport struct {
 	// sequential and the package migrated.
 	Flaky   []flaky  `json:"flaky"`
 	Changes []change `json:"changes"`
+	// Assertions lists testify assertions --assert=stdlib left unchanged
+	// because they have no exact standard library form.
+	Assertions []stdlib.Finding `json:"assertions"`
 	// Skipped lists matched packages left out because they do not load.
 	Skipped []load.Skipped `json:"skipped,omitempty"`
 }
@@ -94,18 +98,16 @@ func migrate(o options, patterns []string) error {
 		return err
 	}
 	changes := diffs(sources, result.Files)
-	if len(changes) > 0 {
-		// ponytail: refuse rather than silently emit testify fixtures; lift each
-		// check as its milestone lands (functions style, M5 stdlib).
-		for _, unsupported := range []struct {
-			on   bool
-			name string
-		}{{o.Style != "fixture", "--style=" + o.Style}, {o.Assert != "testify", "--assert=" + o.Assert}} {
-			if unsupported.on {
-				return fmt.Errorf("migrate: %s is not implemented yet; no files were changed", unsupported.name)
-			}
-		}
+	// ponytail: refuse rather than silently emit testify fixtures; lift the
+	// check when the functions style lands.
+	if len(changes) > 0 && o.Style != "fixture" {
+		return fmt.Errorf("migrate: --style=%s is not implemented yet; no files were changed", o.Style)
 	}
+	assertions, err := plainAssertions(ctx, dir, o, sources, result)
+	if err != nil {
+		return err
+	}
+	changes = diffs(sources, result.Files)
 	failures := []verify.Failure{}
 	flakes := []flaky{}
 	if o.Verify {
@@ -134,6 +136,9 @@ func migrate(o options, patterns []string) error {
 		// made parallel there goes back to sequential for a last try.
 		for round := 0; len(retry) > 0; round++ {
 			if result, err = apply(sources, planned); err != nil {
+				return err
+			}
+			if assertions, err = plainAssertions(ctx, dir, o, sources, result); err != nil {
 				return err
 			}
 			changes = diffs(sources, result.Files)
@@ -176,6 +181,13 @@ func migrate(o options, patterns []string) error {
 			}
 		}
 		changes = kept
+		var left []stdlib.Finding
+		for _, a := range assertions {
+			if !failed[path.Dir(a.Position.File)] {
+				left = append(left, a)
+			}
+		}
+		assertions = left
 	}
 	if o.Write {
 		for _, c := range changes {
@@ -185,18 +197,47 @@ func migrate(o options, patterns []string) error {
 		}
 	}
 	if o.JSON {
-		err = json.NewEncoder(os.Stdout).Encode(migrateReport{Schema: 1, Settings: o, Plan: planned, Diagnostics: result.Diagnostics, Verification: failures, Flaky: flakes, Changes: changes, Skipped: skipped})
+		err = json.NewEncoder(os.Stdout).Encode(migrateReport{Schema: 1, Settings: o, Plan: planned, Diagnostics: result.Diagnostics, Verification: failures, Flaky: flakes, Changes: changes, Assertions: assertions, Skipped: skipped})
 	} else {
-		err = printMigration(o, changes, result.Diagnostics, failures, flakes)
+		err = printMigration(o, changes, result.Diagnostics, failures, flakes, assertions)
 		noteSkipped(skipped)
 	}
 	if err != nil {
 		return err
 	}
-	if len(result.Diagnostics) > 0 || len(failures) > 0 || len(flakes) > 0 || len(skipped) > 0 || analyzed.HasBlockers() {
+	if len(result.Diagnostics) > 0 || len(failures) > 0 || len(flakes) > 0 || len(skipped) > 0 || len(assertions) > 0 || analyzed.HasBlockers() {
 		return errBlockers
 	}
 	return nil
+}
+
+// plainAssertions rewrites, with --assert=stdlib, the testify assertions of
+// every test file result changed, and returns the ones it left unchanged.
+func plainAssertions(ctx context.Context, dir string, o options, sources map[string][]byte, result *rewrite.Result) ([]stdlib.Finding, error) {
+	if o.Assert != "stdlib" {
+		return []stdlib.Finding{}, nil
+	}
+	files := map[string][]byte{}
+	for name, data := range sources {
+		files[name] = data
+	}
+	for name, data := range result.Files {
+		files[name] = data
+	}
+	var changed []string
+	for _, c := range diffs(sources, result.Files) {
+		if !c.Deleted {
+			changed = append(changed, c.Path)
+		}
+	}
+	rewritten, findings, err := stdlib.Apply(ctx, dir, files, changed)
+	if err != nil {
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	for _, name := range changed {
+		result.Files[name] = rewritten[name]
+	}
+	return findings, nil
 }
 
 // apply rewrites the sources, leaving any suite the rewriter rejects
@@ -413,7 +454,7 @@ func writeSource(dir, name string, data []byte) error {
 
 // printMigration writes the diff to stdout, so dry-run output can be piped to
 // git apply, and unchanged suites with their reasons to stderr.
-func printMigration(o options, changes []change, diagnostics []rewrite.Diagnostic, failures []verify.Failure, flakes []flaky) error {
+func printMigration(o options, changes []change, diagnostics []rewrite.Diagnostic, failures []verify.Failure, flakes []flaky, assertions []stdlib.Finding) error {
 	var out strings.Builder
 	for _, c := range changes {
 		out.WriteString(c.Diff)
@@ -437,6 +478,9 @@ func printMigration(o options, changes []change, diagnostics []rewrite.Diagnosti
 		for _, line := range strings.Split(strings.TrimRight(f.Output, "\n"), "\n") {
 			fmt.Fprintf(&notes, "  %s\n", line)
 		}
+	}
+	for _, a := range assertions {
+		fmt.Fprintf(&notes, "kept %s (%s:%d:%d): %s\n", a.Assertion, a.Position.File, a.Position.Line, a.Position.Column, a.Reason)
 	}
 	for _, f := range flakes {
 		fmt.Fprintf(&notes, "flaky in package %s: %s failed once parallelized (-test.shuffle %s); kept sequential\n", f.Package, strings.Join(f.Tests, ", "), f.Seed)

@@ -1,0 +1,17 @@
+[
+  {
+    "position": "testdata/stdlib/plain/before/plain_test.go:61:2",
+    "assertion": "assert.ElementsMatch",
+    "reason": "no standard library form gives the same result; rewrite it by hand or keep testify"
+  },
+  {
+    "position": "testdata/stdlib/plain/before/plain_test.go:63:2",
+    "assertion": "assert.Nil",
+    "reason": "Nil on any also treats a typed nil inside an interface as nil, which == nil does not"
+  },
+  {
+    "position": "testdata/stdlib/plain/before/plain_test.go:68:2",
+    "assertion": "assert.Equal",
+    "reason": "the rewrite binds got, which would hide the got the assertion also uses"
+  }
+]

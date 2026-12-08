@@ -1,0 +1,187 @@
+package plain
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	stdstrings "strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+type point struct{ X, Y int }
+
+func double(n int) int { return 2 * n }
+
+func TestTranslated(t *testing.T) {
+	n := 3
+	name := "unsuite"
+	data := []byte("abc")
+	items := []string{"a", "b"}
+	ages := map[string]int{"ann": 3}
+	var nothing *point
+	err := errors.New("boom")
+	wrapped := fmt.Errorf("wrap: %w", fs.ErrNotExist)
+
+	// Comments above an assertion stay with its replacement.
+	if n != 3 {
+		t.Errorf("n = %v, want 3", n)
+	}
+	if got := double(n); got != 6 {
+		t.Errorf("double(n) = %v, want 6: double of %d", got, n)
+	}
+	if name != "unsuite" {
+		t.Errorf("name = %q, want %q: 100%% the name", name, "unsuite")
+	}
+	if n == 4 {
+		t.Errorf("n = %v, want a different value", n)
+	}
+	if want := []byte("abc"); !bytes.Equal(data, want) {
+		t.Errorf("data = %+v, want %+v", data, want)
+	}
+	if got, want := (point{X: 1, Y: 2}), (point{1, 2}); !reflect.DeepEqual(got, want) {
+		t.Errorf("point{X: 1, Y: 2} = %+v, want %+v", got, want)
+	}
+	if n <= 2 {
+		t.Errorf("n > 2 is false")
+	}
+	if n != 3 {
+		t.Errorf("n == 3 is false")
+	}
+	if n == 4 {
+		t.Errorf("n == 4 is true")
+	}
+	if nothing != nil {
+		t.Errorf("nothing = %+v, want nil", nothing)
+	}
+	if ages == nil {
+		t.Fatalf("ages = nil, want non-nil")
+	}
+	if err := os.WriteFile(filepath.Join(t.TempDir(), "x"), nil, 0o600); err != nil {
+		t.Fatalf("os.WriteFile: %v", err)
+	}
+	if err == nil {
+		t.Errorf("err = nil, want an error")
+	}
+	if !errors.Is(wrapped, fs.ErrNotExist) {
+		t.Errorf("wrapped = %v, want %v", wrapped, fs.ErrNotExist)
+	}
+	if err == nil || err.Error() != "boom" {
+		t.Errorf("err = %v, want error %q", err, "boom")
+	}
+	if wrapped == nil || !stdstrings.Contains(wrapped.Error(), "not exist") {
+		t.Errorf("wrapped = %v, want an error containing %q", wrapped, "not exist")
+	}
+	if got := len(items); got != 2 {
+		t.Errorf("len(items) = %d, want 2", got)
+	}
+	var empty string
+	if empty != "" {
+		t.Errorf("empty = %q, want empty", empty)
+	}
+	if len(items) == 0 {
+		t.Errorf("items is empty")
+	}
+	if !stdstrings.Contains(name, "suite") {
+		t.Errorf("name = %q, want it to contain %q", name, "suite")
+	}
+	if !slices.Contains(items, "b") {
+		t.Errorf("items = %v, want it to contain %q", items, "b")
+	}
+	if _, ok := ages["bob"]; ok {
+		t.Errorf("ages = %v, want it not to contain key %q", ages, "bob")
+	}
+	if n <= 2 {
+		t.Errorf("n = %v, want > 2", n)
+	}
+	if n > 3 {
+		t.Errorf("n = %v, want <= 3", n)
+	}
+	var zero int
+	if zero != 0 {
+		t.Errorf("zero = %v, want the zero value", zero)
+	}
+	if n != 3 {
+		t.Fatalf("n = %v, want 3: n is %d", n, n)
+	}
+}
+
+func TestLeftAsTestify(t *testing.T) {
+	assert.ElementsMatch(t, []int{1, 2}, []int{2, 1})
+	var v any
+	assert.Nil(t, v)
+	if !true {
+		t.Errorf("true is false")
+		return
+	}
+	got := 1
+	assert.Equal(t, got, double(got)/2)
+}
+
+type stub struct{ name string }
+
+func (s stub) Name() string { return s.name }
+
+func lookup(name string) (string, error) { return name, nil }
+
+func TestForms(t *testing.T) {
+	// The body runs when the assertion passes.
+	if got, err := lookup("a"); err != nil {
+		t.Errorf("err: %v", err)
+		t.Log("lookup failed")
+	} else {
+		if got != "a" {
+			t.Errorf("got = %q, want %q", got, "a")
+		}
+	}
+	if _, err := lookup("b"); err != nil {
+		t.Errorf("err: %v", err)
+		return
+	}
+	if got := (stub{"x"}.Name()); got != "x" {
+		t.Errorf("got = %q, want %q", got, "x")
+	}
+	if (stub{"x"}) != (stub{name: "x"}) {
+		t.Errorf("condition is false")
+	}
+	if !regexp.MustCompile("^a+$").MatchString("aaa") {
+		t.Errorf("got = %q, want a match for %q", "aaa", "^a+$")
+	}
+
+	if got := double(1); got != 2 {
+		t.Errorf("double(1) = %v, want 2", got)
+	}
+	check := func(n int) {
+		if n <= 0 {
+			t.Errorf("n = %v, want > 0", n)
+		}
+	}
+	check(1)
+}
+
+func TestMore(t *testing.T) {
+	p := &point{1, 2}
+	q := p
+	if q != p {
+		t.Errorf("q = %p, want %p", q, p)
+	}
+	var hook func()
+	if hook != nil {
+		t.Errorf("hook is not nil")
+	}
+}
+
+func TestShadowedPackage(t *testing.T) {
+	// strings is a local here; earlier tests import the strings package.
+	strings := []string{"abc"}
+	if !stdstrings.Contains(strings[0], "b") {
+		t.Errorf("strings[0] = %q, want it to contain %q", strings[0], "b")
+	}
+}

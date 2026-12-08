@@ -34,5 +34,7 @@ Use `unsuite` to turn testify suites into plain, parallel Go tests. Always use
    without the migration too; fix that test first.
 6. **Confirm.** Run the package tests and check the test count did not drop.
 
+Add `--assert=stdlib` to also turn testify assertions into plain `if` checks;
+each one left as testify is listed in `assertions` with the reason.
 Add `--parallelize` to also add `t.Parallel()` to safe ordinary tests, and
 `--suite=<regex>` to migrate one suite at a time for smaller reviews.
