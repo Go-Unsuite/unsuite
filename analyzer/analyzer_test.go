@@ -27,7 +27,7 @@ func TestAC3_StandardPassReportsEveryActiveRule(t *testing.T) {
 	seen := map[string]bool{}
 	for _, result := range results {
 		for _, diagnostic := range result.Diagnostics {
-			for _, id := range []string{"P001", "P002", "P004", "P006", "P007", "P008", "P009", "P010", "P011", "P012"} {
+			for _, id := range []string{"P001", "P002", "P004", "P006", "P007", "P008", "P009", "P010", "P011", "P012", "P013"} {
 				if strings.Contains(diagnostic.Message, id) {
 					seen[id] = true
 				}
@@ -37,7 +37,7 @@ func TestAC3_StandardPassReportsEveryActiveRule(t *testing.T) {
 			}
 		}
 	}
-	for _, id := range []string{"P001", "P002", "P004", "P006", "P007", "P008", "P009", "P010", "P011", "P012"} {
+	for _, id := range []string{"P001", "P002", "P004", "P006", "P007", "P008", "P009", "P010", "P011", "P012", "P013"} {
 		if !seen[id] {
 			t.Errorf("missing active rule %s", id)
 		}

@@ -35,7 +35,7 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, err
 	}
 	report := safety.AnalyzeWithOptions(discovered, safety.Options{Dir: dir, OwnOnly: true})
-	active := map[string]bool{"P001": true, "P002": true, "P004": true, "P006": true, "P007": true, "P008": true, "P009": true, "P010": true, "P011": true, "P012": true}
+	active := map[string]bool{"P001": true, "P002": true, "P004": true, "P006": true, "P007": true, "P008": true, "P009": true, "P010": true, "P011": true, "P012": true, "P013": true}
 	seen := map[string]bool{}
 	for _, finding := range report.Findings {
 		if !active[finding.RuleID] {

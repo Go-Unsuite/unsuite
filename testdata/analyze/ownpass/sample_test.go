@@ -17,6 +17,7 @@ func TestDirectory(t *testing.T)   { _ = os.Chdir(".") }                   // wa
 func TestUnknown(t *testing.T)     { external.Touch() }                    // want "P007"
 func TestWrite(t *testing.T)       { shared++ }                            // want "P012"
 func TestDatabase(t *testing.T)    { _, _ = db.Exec("DELETE FROM items") } // want "P011"
+func TestRelative(t *testing.T)    { _ = os.Remove("out.txt") }            // want "P013"
 type checks struct{}
 
 func newChecks(t *testing.T) *checks { return &checks{} }

@@ -11,7 +11,7 @@ The pipeline runs in this order, one package per stage:
 | --- | --- | --- |
 | Load | `internal/load` | `go/packages`; roots type-checked from source, dependencies from export data |
 | Discover | `internal/model` | Suites, hooks, helpers, tests, subtests, call facts |
-| Analyze | `internal/analysis` | Our rules (P001-P012) plus flakylint and testifylint |
+| Analyze | `internal/analysis` | Our rules (P001-P013) plus flakylint and testifylint |
 | Plan | `internal/plan` | Deterministic JSON rewrite plan (`docs/plan-schema.md`) |
 | Rewrite | `internal/rewrite` | `dst` rewrites that keep comments; in memory only |
 | Verify | `internal/verify` | `go vet` and `go test -race -shuffle=on` through `-overlay` |

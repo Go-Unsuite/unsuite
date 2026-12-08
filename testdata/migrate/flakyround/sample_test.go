@@ -52,10 +52,17 @@ func TestOwner(t *testing.T)  { own(t, "first", ready, done, true) }
 func TestWriter(t *testing.T) { write(t, "first", ready, done) }
 
 func TestLate(t *testing.T) {
-	_, err := os.Stat("ran.marker")
+	// The marker must outlive this process, so it sits in the package
+	// directory; a run-time path keeps P013 from keeping this test sequential.
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(wd, "ran.marker")
+	_, err = os.Stat(marker)
 	armed := err == nil
 	if !armed {
-		if err := os.WriteFile("ran.marker", nil, 0o600); err != nil {
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

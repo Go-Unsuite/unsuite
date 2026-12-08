@@ -78,8 +78,9 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 	reportedMocks := map[string]bool{}
 	reportedCalls := map[string]bool{}
 	key := func(pkg, suite, test string) string { return pkg + "/" + suite + "/" + test }
+	pathMemo := map[string]map[int]bool{}
 	add := func(id, severity, suite, test string, pos model.Position, reason, fix string) {
-		if id == "P001" || id == "P002" || id == "P007" {
+		if id == "P001" || id == "P002" || id == "P007" || id == "P013" {
 			site := key(currentPackage, suite, test) + "/" + id + "/" + pos.String()
 			if reportedCalls[site] {
 				return
@@ -191,6 +192,24 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 					}
 				}
 				add(id, "blocks-parallel", suite, test, reached.Position, "calls "+name+"("+argument+")"+route, fix)
+			}
+			if reached.Expression != nil {
+				indexes := pathArgs(obj)
+				if indexes == nil {
+					for i := range graph.pathParams(obj, pathMemo) {
+						indexes = append(indexes, i)
+					}
+					sort.Ints(indexes)
+				}
+				for _, i := range indexes {
+					if i >= len(reached.Expression.Args) {
+						continue
+					}
+					if rel := relativePath(discovered, reached.Expression.Args[i]); rel != "" {
+						add("P013", "blocks-parallel", suite, test, reached.Position, "calls "+qualifiedName(obj)+" with relative path "+strconv.Quote(rel)+route+", which creates, changes or removes files in the working directory every test in the package shares.", "Build the path from t.TempDir() so each test writes its own files.")
+						break
+					}
+				}
 			}
 			// Report the call that enters an unanalyzed package, not every call
 			// inside it: deeper uncertainty is already folded into that entry's
@@ -1216,4 +1235,122 @@ func entryWork(decl *ast.FuncDecl) ast.Node {
 		}
 	}
 	return nil
+}
+
+// fileWriters maps os functions that create, change or remove files to their
+// path arguments.
+var fileWriters = map[string][]int{
+	"Chmod": {0}, "Chtimes": {0}, "CopyFS": {0}, "Create": {0}, "Link": {1},
+	"Mkdir": {0}, "MkdirAll": {0}, "OpenFile": {0}, "Remove": {0},
+	"RemoveAll": {0}, "Rename": {0, 1}, "Symlink": {1}, "Truncate": {0},
+	"WriteFile": {0},
+}
+
+// pathArgs returns the path arguments of an os function in fileWriters.
+func pathArgs(obj *types.Func) []int {
+	if obj.Pkg() == nil || (obj.Pkg().Path() != "os" && obj.Pkg().Path() != "io/ioutil") || obj.Type().(*types.Signature).Recv() != nil {
+		return nil
+	}
+	return fileWriters[obj.Name()]
+}
+
+// pathParams returns the parameters of an analyzed function that end up,
+// directly or through filepath.Join, concatenation or other analyzed calls, as
+// the path of a file write. A cycle counts as no parameters.
+func (g *callGraph) pathParams(obj *types.Func, memo map[string]map[int]bool) map[int]bool {
+	key := functionKey(obj)
+	if result, ok := memo[key]; ok {
+		return result
+	}
+	memo[key] = map[int]bool{}
+	fn, ok := g.functions[key]
+	if !ok || fn.Declaration == nil || fn.Declaration.Type.Params == nil {
+		return memo[key]
+	}
+	var params []string
+	for _, field := range fn.Declaration.Type.Params.List {
+		for _, name := range field.Names {
+			params = append(params, name.Name)
+		}
+	}
+	result := map[int]bool{}
+	for _, call := range fn.Calls {
+		if call.Object == nil || call.Expression == nil {
+			continue
+		}
+		indexes := pathArgs(call.Object)
+		if indexes == nil {
+			for i := range g.pathParams(call.Object, memo) {
+				indexes = append(indexes, i)
+			}
+		}
+		for _, i := range indexes {
+			if i >= len(call.Expression.Args) {
+				continue
+			}
+			for p, name := range params {
+				if name != "_" && leads(call.Expression.Args[i], name) {
+					result[p] = true
+				}
+			}
+		}
+	}
+	memo[key] = result
+	return result
+}
+
+// leads reports whether the parameter name starts the path expr: expr is the
+// parameter, or a filepath.Join, path.Join or + whose first part it leads. A
+// name joined under another directory does not decide where the file goes.
+func leads(expr ast.Expr, name string) bool {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name == name
+	case *ast.ParenExpr:
+		return leads(e.X, name)
+	case *ast.BinaryExpr:
+		return e.Op == token.ADD && leads(e.X, name)
+	case *ast.CallExpr:
+		return isJoin(e) && leads(e.Args[0], name)
+	}
+	return false
+}
+
+func isJoin(call *ast.CallExpr) bool {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Join" || len(call.Args) == 0 {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	return ok && (pkg.Name == "filepath" || pkg.Name == "path")
+}
+
+// relativePath returns expr's value when it is a constant relative path, or
+// the first element of a filepath.Join or path.Join of one; otherwise "".
+func relativePath(discovered *model.Report, expr ast.Expr) string {
+	if call, ok := expr.(*ast.CallExpr); ok && isJoin(call) {
+		expr = call.Args[0]
+	}
+	for _, p := range discovered.Packages {
+		if tv, ok := p.TypesInfo.Types[expr]; ok {
+			if tv.Value == nil || tv.Value.Kind() != constant.String {
+				return ""
+			}
+			v := constant.StringVal(tv.Value)
+			if v == "" || v == "." || filepath.IsAbs(v) || strings.HasPrefix(v, "/") {
+				return ""
+			}
+			return v
+		}
+	}
+	return ""
+}
+
+// qualifiedName names a standard-library function with its package, as in
+// os.WriteFile, and a project function by its name alone.
+func qualifiedName(obj *types.Func) string {
+	if obj.Pkg() != nil && !strings.Contains(strings.Split(obj.Pkg().Path(), "/")[0], ".") {
+		return obj.Pkg().Name() + "." + obj.Name()
+	}
+	return obj.Name()
 }

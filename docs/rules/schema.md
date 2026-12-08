@@ -35,8 +35,8 @@ its tests have `can_run_in_parallel` set to false.
 other tests' eligibility. Other findings can independently affect these flags.
 
 [P001](P001.md) reports environment changes, [P002](P002.md) reports
-working-directory changes, and [P012](P012.md) reports shared package-variable
-writes. These have severity `blocks-parallel` and mark affected tests unable
+working-directory changes, [P012](P012.md) reports shared package-variable
+writes, and [P013](P013.md) reports file writes to relative paths. These have severity `blocks-parallel` and mark affected tests unable
 to run in parallel. P012 retains the former shared-variable check; P003 and
 P005 are retired and are never emitted.
 

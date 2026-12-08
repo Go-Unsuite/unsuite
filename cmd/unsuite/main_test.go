@@ -1413,6 +1413,30 @@ func TestAC4_AnalyzeSharedDatabaseWritesBlockParallel(t *testing.T) {
 	}
 }
 
+func TestAnalyzeRelativePathWritesBlockParallel(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	report := newRuleReport(t, binary, "relpath", 1)
+	found := ruleSubjects(t, report, "P013", "blocks-parallel")
+	requireRuleSubjects(t, found, "TestWritesRelative", "TestRemovesThroughHelper", "TestJoinsRelative", "TestWritesUnderRelativeDir")
+	for subject, f := range found {
+		if !strings.Contains(reportString(t, f, "suggested_fix"), "t.TempDir()") {
+			t.Errorf("%s must suggest t.TempDir(): %v", subject, f)
+		}
+	}
+	for _, test := range reportObjects(t, report["tests"]) {
+		name := reportString(t, test, "name")
+		want := name == "TestWritesTempDir" || name == "TestReadsRelative" || name == "TestWritesNameUnderTempDir"
+		if reportBool(t, test, "can_run_in_parallel") != want {
+			t.Errorf("%s can_run_in_parallel = %v, want %v", name, !want, want)
+		}
+	}
+	text := analyzeFixture(t, binary, "relpath", false)
+	if !strings.Contains(text.stdout, `P013 blocks-parallel TestRemovesThroughHelper (testdata/analyze/relpath/sample_test.go:19:21): calls remove with relative path "app"`) {
+		t.Errorf("text output must name the helper and path:\n%s", text.stdout)
+	}
+}
+
 func TestAC5_AnalyzeReadOnlyDatabaseAndNewRuleDocumentation(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
@@ -1424,6 +1448,7 @@ func TestAC5_AnalyzeReadOnlyDatabaseAndNewRuleDocumentation(t *testing.T) {
 		{"fixturewrongt", "P008", "error"},
 		{"parallelshared", "P010", "blocks-parallel"},
 		{"dbwrite", "P011", "blocks-parallel"},
+		{"relpath", "P013", "blocks-parallel"},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
 			report := newRuleReport(t, binary, tc.sample, 1)

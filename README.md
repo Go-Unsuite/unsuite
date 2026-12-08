@@ -26,10 +26,12 @@ parallel or conversion eligibility.
 P012 detects shared package-variable writes even before a test calls
 `t.Parallel()`, including writes through helpers. A matching upstream
 parallelglobal finding at the same position is reported once as P012.
+P013 detects files a test creates, changes or removes through a constant
+relative path, which parallel tests in the package share.
 P003 and P005 remain retired.
 
 The exported `analyzer.Analyzer` is a standard Go analysis pass for all active
-own rules: P001, P002, P004, and P006 through P012. It can be used by
+own rules: P001, P002, P004, and P006 through P013. It can be used by
 golangci-lint integrations. The separate unsuitevet program runs it under vet:
 
 ```sh
