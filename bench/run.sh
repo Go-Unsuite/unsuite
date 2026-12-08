@@ -62,5 +62,11 @@ grep -v '^#' "$root/bench/corpus.tsv" | while IFS=$'\t' read -r repo commit; do
 		 kept_sequential_after_verify: ([$m[0].flaky[].tests[]] | length),
 		 files_changed: ($m[0].changes | length),
 		 test_before: $before, test_after: $after}' > "$out/$name.summary.json"
+	# Keep machine-specific paths out of the published output.
+	for f in "$out/$name".{analyze.json,migrate.json,before.txt,after.txt}; do
+		sed -i.orig -e "s|$work|\$BENCH_WORK|g" -e "s|$HOME|~|g" "$f" && rm "$f.orig"
+	done
+	# Raw output compresses about 25x; zcat or gzip -dc reads it back.
+	gzip -9f "$out/$name".{analyze.json,migrate.json,before.txt,after.txt}
 	cat "$out/$name.summary.json"
 done

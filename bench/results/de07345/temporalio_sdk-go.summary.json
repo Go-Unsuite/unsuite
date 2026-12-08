@@ -1,0 +1,32 @@
+{
+  "repo": "temporalio/sdk-go",
+  "commit": "aa2a34ca4af847856e33e1054a8e1a462a6866c5",
+  "go": "go1.27.0",
+  "suites": 20,
+  "converted": 12,
+  "unchanged_by_reason": {
+    "R004": 1,
+    "R006": 5,
+    "rewrite": 3
+  },
+  "blockers_by_rule": {
+    "P001": 17,
+    "P010": 10,
+    "P012": 249,
+    "R004": 1,
+    "R006": 5,
+    "flakylint/sleepassert": 8
+  },
+  "parallel_tests": 276,
+  "verification_failures": [],
+  "kept_sequential_after_verify": 0,
+  "files_changed": 86,
+  "test_before": {
+    "exit": 0,
+    "seconds": 83
+  },
+  "test_after": {
+    "exit": 0,
+    "seconds": 65
+  }
+}
