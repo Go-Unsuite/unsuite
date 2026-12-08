@@ -73,3 +73,13 @@ func (s *ClashSuite) TestClash() {
 }
 
 func TestClash(t *testing.T) { suite.Run(t, new(ClashSuite)) }
+
+// EmbedSuite calls a method promoted from an embedded helper type.
+type EmbedSuite struct {
+	suite.Suite
+	recorder
+}
+
+func (s *EmbedSuite) TestRecord() { s.Equal(1, s.record()) }
+
+func TestEmbed(t *testing.T) { suite.Run(t, new(EmbedSuite)) }

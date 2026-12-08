@@ -63,3 +63,21 @@ type ClashSuite struct {
 func (s *ClashSuite) TestStd() { s.Error(errors.New("x")) }
 
 func TestClash(t *testing.T) { suite.Run(t, new(ClashSuite)) }
+
+// GoTableSuite starts the goroutine from a table case the subtest calls.
+type GoTableSuite struct {
+	suite.Suite
+}
+
+func (s *GoTableSuite) TestLeak() {
+	cases := []func(){func() {
+		done := make(chan struct{})
+		go func() { s.True(true); close(done) }()
+		<-done
+	}}
+	for _, c := range cases {
+		s.Run("case", func() { c() })
+	}
+}
+
+func TestGoTable(t *testing.T) { suite.Run(t, new(GoTableSuite)) }

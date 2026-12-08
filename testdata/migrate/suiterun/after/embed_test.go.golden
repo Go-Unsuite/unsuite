@@ -1,0 +1,31 @@
+package sample
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// embedFixture calls a method promoted from an embedded helper type.
+type embedFixture struct {
+	*assert.Assertions
+	t *testing.T
+	recorder
+}
+
+func newEmbedFixture(t *testing.T) *embedFixture {
+	t.Helper()
+	f := &embedFixture{Assertions: assert.New(t), t: t}
+	return f
+}
+
+func (f *embedFixture) Require() *require.Assertions {
+	return require.New(f.t)
+}
+
+func TestEmbed_Record(t *testing.T) {
+	t.Parallel()
+	f := newEmbedFixture(t)
+	f.Equal(1, f.record())
+}

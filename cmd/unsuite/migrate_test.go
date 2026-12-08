@@ -335,6 +335,7 @@ func TestMigrateLeavesSuitesUnchangedWhenConversionWouldBreakThem(t *testing.T) 
 		"unchanged suite BenchSuite (sample_test.go:31:6)\n  rewrite: BenchSuite is used outside its methods in sample_test.go",
 		"unchanged suite GoSuite (sample_test.go:45:6)\n  rewrite: method TestLeak starts a goroutine that uses s inside s.Run",
 		"unchanged suite ClashSuite (sample_test.go:59:6)\n  rewrite: imports in clash_test.go:",
+		"unchanged suite GoTableSuite (sample_test.go:68:6)\n  rewrite: method TestLeak starts a goroutine",
 		"wrote 2 files",
 	} {
 		if !strings.Contains(r.stderr, want) {
@@ -347,6 +348,24 @@ func TestMigrateLeavesSuitesUnchangedWhenConversionWouldBreakThem(t *testing.T) 
 	}
 	if strings.Contains(string(got), `"strings"`) {
 		t.Errorf("a local variable named strings must not keep the strings import:\n%s", got)
+	}
+}
+
+func TestMigrateInPlaceSuiteGathersMethodsAndImportsFromOtherFiles(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, "../../testdata/migrate/split/worker_test.go", "../../testdata/migrate/split/unique_test.go")
+	r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify")
+	requireCode(t, r, 0)
+	if _, err := os.Stat(filepath.Join(dir, "unique_test.go")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("unique_test.go held only a suite method and must be removed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "worker_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "import (\n\t\"context\"\n\t\"testing\"\n\n") || !strings.Contains(string(got), "func TestWorker_There(t *testing.T) {") {
+		t.Errorf("worker_test.go must hold both tests with context in the standard group:\n%s", got)
 	}
 }
 
@@ -374,16 +393,16 @@ func TestMigrateSuiteSetupRunsOnceAndTearDownInTestMain(t *testing.T) {
 func TestMigrateSuiteRunSetupTestCallsAndNameClashes(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
-	dir := migrationRepository(t, "../../testdata/migrate/suiterun/sample_test.go")
+	dir := migrationRepository(t, "../../testdata/migrate/suiterun/sample_test.go", "../../testdata/migrate/suiterun/recorder_test.go")
 	r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify", "--parallelize")
 	requireCode(t, r, 0)
-	if !strings.Contains(r.stderr, "wrote 3 files, removed 1 file") {
+	if !strings.Contains(r.stderr, "wrote 4 files, removed 1 file") {
 		t.Errorf("summary must count the removed file: %s", r.stderr)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "sample_test.go")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("sample_test.go held only the suite and must be removed: %v", err)
 	}
-	for _, name := range []string{"counter_test.go", "reset_test.go", "clash_test.go"} {
+	for _, name := range []string{"counter_test.go", "reset_test.go", "clash_test.go", "embed_test.go"} {
 		got, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)

@@ -377,6 +377,9 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 			}
 			if name != "Suite" {
 				allowed[name] = true
+				// The fixture keeps this embedded field, so whatever it
+				// promotes still resolves on f.
+				allowed[promoted] = true
 			}
 		}
 		for _, id := range field.Names {
@@ -397,6 +400,13 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 	for _, h := range c.Hooks {
 		if h.Method.Name == "SetupTest" && h.Target == plan.FixtureConstructor && !allowed["setupTest"] {
 			allowed["SetupTest"] = true
+		}
+	}
+	// The suite's own methods are known; only helpers (and SetupTest above)
+	// may be called on the fixture.
+	for name := range methods {
+		if _, ok := allowed[name]; !ok {
+			allowed[name] = false
 		}
 	}
 	ordered := make([]string, 0, len(methods))
@@ -475,12 +485,15 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 	for _, name := range contributorOrder {
 		contributors = append(contributors, contributorNames[name])
 	}
-	if target != origin {
-		for _, f := range contributors {
-			for _, im := range f.imports {
-				if _, err := importName(im); err != nil {
-					return err
-				}
+	// Methods move into target from every other contributing file, including
+	// the origin when the suite moves to a new file.
+	for _, f := range contributors {
+		if f == target {
+			continue
+		}
+		for _, im := range f.imports {
+			if _, err := importName(im); err != nil {
+				return err
 			}
 		}
 	}
@@ -815,20 +828,30 @@ func (f *fixtureType) withT(t *testing.T) func() {
 		removeDecl(f.tree, fn)
 		f.changed = true
 	}
-	if target != origin {
-		for _, f := range contributors {
-			f.split = true
-			for _, im := range f.imports {
-				addImport(target, dst.Clone(im).(*dst.ImportSpec))
+	for _, f := range contributors {
+		if f == target {
+			continue
+		}
+		f.split = true
+		for _, im := range f.imports {
+			p, err := strconv.Unquote(im.Path.Value)
+			if err == nil && !strings.Contains(strings.Split(p, "/")[0], ".") {
+				var name *dst.Ident
+				if im.Name != nil {
+					name = dst.NewIdent(im.Name.Name)
+				}
+				addStdImport(target, p, name)
+				continue
 			}
+			addImport(target, dst.Clone(im).(*dst.ImportSpec))
 		}
 		target.split = true
 	}
 	addImport(target, &dst.ImportSpec{Path: &dst.BasicLit{Kind: token.STRING, Value: strconv.Quote("testing")}})
 	if sharedVarDecl != nil {
-		addStdImport(target, "sync")
+		addStdImport(target, "sync", nil)
 		if testMain != nil {
-			addStdImport(target, "os")
+			addStdImport(target, "os", nil)
 		}
 	}
 	for _, p := range []string{"github.com/stretchr/testify/assert", "github.com/stretchr/testify/require"} {
@@ -859,6 +882,10 @@ func (f *fixtureType) withT(t *testing.T) func() {
 	target.owners = append(target.owners, owner)
 	return nil
 }
+
+// promoted marks, in a suite's allowed selectors, that a kept embedded field
+// may promote more; it is not a valid identifier, so no selector matches it.
+const promoted = "<promoted>"
 
 func sortedNames(files map[string]*sourceFile) []string {
 	names := make([]string, 0, len(files))
@@ -1099,14 +1126,21 @@ func validateBody(m movedMethod, allowed map[string]bool, names names) error {
 			if !ok || !refs[id] {
 				return true
 			}
+			// Any other selector on a compiling suite is promoted from an
+			// embedded field, except testify's own suite methods.
+			if _, known := allowed[n.Sel.Name]; allowed[promoted] && !known && n.Sel.Name != "SetT" && n.Sel.Name != "SetS" && n.Sel.Name != "Run" && n.Sel.Name != "Assert" {
+				return true
+			}
 			if n.Sel.Name == "Run" || n.Sel.Name == "Assert" {
 				lit := subtestCall(cur.Parent(), n)
 				if lit == nil && !(n.Sel.Name == "Assert" && isCallOf(cur.Parent(), n, 0)) {
 					problem = fmt.Errorf("method %s uses %s.%s in a form that cannot be converted", m.fn.Name.Name, id.Name, n.Sel.Name)
 				}
 				// withT swaps the fixture's t back when the subtest returns; a
-				// goroutine still using the fixture then would race with it.
-				if lit != nil && goUses(lit.Body, refs) {
+				// goroutine still using the fixture then would race with it. The
+				// goroutine may sit in a table case the callback calls, so the
+				// whole method is checked.
+				if lit != nil && goUses(m.fn.Body, refs) {
 					problem = fmt.Errorf("method %s starts a goroutine that uses %s inside %s.Run, which would race with the subtest's end", m.fn.Name.Name, id.Name, id.Name)
 				}
 				return true
@@ -1232,14 +1266,14 @@ func addImport(f *sourceFile, im *dst.ImportSpec) {
 
 // addStdImport adds a standard-library import after the last one already in
 // the import block, so it joins the standard group rather than the testify one.
-func addStdImport(f *sourceFile, importPath string) {
+func addStdImport(f *sourceFile, importPath string, name *dst.Ident) {
 	quoted := strconv.Quote(importPath)
 	for _, old := range f.tree.Imports {
 		if old.Path.Value == quoted {
 			return
 		}
 	}
-	im := &dst.ImportSpec{Path: &dst.BasicLit{Kind: token.STRING, Value: quoted}}
+	im := &dst.ImportSpec{Name: name, Path: &dst.BasicLit{Kind: token.STRING, Value: quoted}}
 	for _, d := range f.tree.Decls {
 		g, ok := d.(*dst.GenDecl)
 		if !ok || g.Tok != token.IMPORT {

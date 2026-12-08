@@ -20,6 +20,9 @@ The pipeline runs in this order, one package per stage:
 `analyzer/` exports the active rules as a `go/analysis` pass, and
 `cmd/unsuite-vet` runs it under `go vet -vettool`.
 
+`bench/` pins real repositories and reproduces conversion and timing numbers
+on them (`bench/README.md`). Run it after changing analysis or rewriting.
+
 ## Run the tests
 
 ```sh
