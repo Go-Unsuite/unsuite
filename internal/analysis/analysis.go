@@ -1321,13 +1321,46 @@ func isJoin(call *ast.CallExpr) bool {
 
 // relativePath returns expr's value when it is a constant relative path, or
 // the first element of a filepath.Join or path.Join of one; otherwise "".
+// varPath follows a package-level variable, such as goravel's
+// support.EnvFilePath = ".env", to its initializer when the declaring package
+// was loaded from source.
+// ponytail: trusts the initializer; a later reassignment to an absolute path
+// still reports, which is rare for path variables.
+func varPath(discovered *model.Report, p model.PackageFacts, expr ast.Expr) string {
+	id, ok := expr.(*ast.Ident)
+	if sel, isSel := expr.(*ast.SelectorExpr); isSel {
+		id, ok = sel.Sel, true
+	}
+	if !ok {
+		return ""
+	}
+	v, ok := p.TypesInfo.Uses[id].(*types.Var)
+	if !ok || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() {
+		return ""
+	}
+	for _, q := range discovered.Packages {
+		if q.Types == nil || q.Types.Path() != v.Pkg().Path() {
+			continue
+		}
+		for _, init := range q.TypesInfo.InitOrder {
+			if len(init.Lhs) == 1 && init.Lhs[0] == v {
+				return relativePath(discovered, init.Rhs)
+			}
+		}
+	}
+	return ""
+}
+
 func relativePath(discovered *model.Report, expr ast.Expr) string {
 	if call, ok := expr.(*ast.CallExpr); ok && isJoin(call) {
 		expr = call.Args[0]
 	}
 	for _, p := range discovered.Packages {
 		if tv, ok := p.TypesInfo.Types[expr]; ok {
-			if tv.Value == nil || tv.Value.Kind() != constant.String {
+			if tv.Value == nil {
+				return varPath(discovered, p, expr)
+			}
+			if tv.Value.Kind() != constant.String {
 				return ""
 			}
 			v := constant.StringVal(tv.Value)

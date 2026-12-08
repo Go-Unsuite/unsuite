@@ -47,3 +47,22 @@ func TestWritesNameUnderTempDir(t *testing.T) {
 func TestWritesUnderRelativeDir(t *testing.T) {
 	_ = writeIn("out", "out.txt")
 }
+
+// envPath is a variable, like goravel's support.EnvFilePath.
+var envPath = ".env"
+
+func TestWritesThroughPathVariable(t *testing.T) {
+	if err := os.WriteFile(envPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tempPath holds no initializer path, so writes through it are not reported.
+var tempPath string
+
+func TestWritesThroughUnsetVariable(t *testing.T) {
+	tempPath = filepath.Join(t.TempDir(), "out.txt")
+	if err := os.WriteFile(tempPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

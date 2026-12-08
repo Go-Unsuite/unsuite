@@ -1424,7 +1424,7 @@ func TestAnalyzeRelativePathWritesBlockParallel(t *testing.T) {
 	binary := buildUnsuite(t)
 	report := newRuleReport(t, binary, "relpath", 1)
 	found := ruleSubjects(t, report, "P013", "blocks-parallel")
-	requireRuleSubjects(t, found, "TestWritesRelative", "TestRemovesThroughHelper", "TestJoinsRelative", "TestWritesUnderRelativeDir")
+	requireRuleSubjects(t, found, "TestWritesRelative", "TestRemovesThroughHelper", "TestJoinsRelative", "TestWritesUnderRelativeDir", "TestWritesThroughPathVariable")
 	for subject, f := range found {
 		if !strings.Contains(reportString(t, f, "suggested_fix"), "t.TempDir()") {
 			t.Errorf("%s must suggest t.TempDir(): %v", subject, f)
