@@ -263,7 +263,9 @@ func TestMigrateVerifyKeepsFlakyTestsSequential(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
 	dir := migrationRepository(t, "../../testdata/migrate/flaky/sample_test.go")
-	r := runUnsuite(t, binary, dir, "0", "migrate", "--parallelize", "--verify", "--write", "--json")
+	// The fixture's test pairs must run at once; go test -parallel defaults to
+	// GOMAXPROCS, which is 2 on small CI runners.
+	r := runUnsuiteEnv(t, binary, dir, "0", []string{"GOMAXPROCS=8"}, "migrate", "--parallelize", "--verify", "--write", "--json")
 	requireCode(t, r, 1)
 	var report struct {
 		Verification []any `json:"verification"`
@@ -298,7 +300,9 @@ func TestMigrateVerifyMakesPackageSequentialWhenRetryStillFails(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
 	dir := migrationRepository(t, "../../testdata/migrate/flakyround/sample_test.go")
-	r := runUnsuite(t, binary, dir, "0", "migrate", "--parallelize", "--verify", "--write", "--json")
+	// The fixture's test pairs must run at once; go test -parallel defaults to
+	// GOMAXPROCS, which is 2 on small CI runners.
+	r := runUnsuiteEnv(t, binary, dir, "0", []string{"GOMAXPROCS=8"}, "migrate", "--parallelize", "--verify", "--write", "--json")
 	requireCode(t, r, 1)
 	var report struct {
 		Verification []any `json:"verification"`

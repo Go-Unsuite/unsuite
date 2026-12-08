@@ -79,6 +79,12 @@ type programResult struct {
 
 func runUnsuite(t *testing.T, binary, dir, terminal string, args ...string) programResult {
 	t.Helper()
+	return runUnsuiteEnv(t, binary, dir, terminal, nil, args...)
+}
+
+// runUnsuiteEnv is runUnsuite with extra environment entries.
+func runUnsuiteEnv(t *testing.T, binary, dir, terminal string, env []string, args ...string) programResult {
+	t.Helper()
 	// A prompt would block forever, so any bound catches it; keep it generous
 	// because package loading on a busy machine can take well over 10 seconds.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -93,6 +99,7 @@ func runUnsuite(t *testing.T, binary, dir, terminal string, args ...string) prog
 		}
 	}
 	cmd.Env = append(cmd.Env, "GOPROXY=off", "GOSUMDB=off")
+	cmd.Env = append(cmd.Env, env...)
 	if terminal != "" {
 		cmd.Env = append(cmd.Env, "UNSUITE_TERMINAL="+terminal)
 	}
