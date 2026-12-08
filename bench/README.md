@@ -29,20 +29,24 @@ Wall times depend on the machine and its load, so compare them only within one
 run. CPU-bound suites gain little from `t.Parallel()`, and tests blocked by
 P011 (shared database) show their speedup only once go-txdb isolation lands.
 
-## Latest run: `results/de07345`
+## Latest run: `results/2d6d1ae`
 
 | Repository | Suites converted | Tests parallel | Kept sequential by `--verify` | `go test ./...` before → after |
 | --- | --- | --- | --- | --- |
-| goravel/framework | 113 of 129 | 1480 | 90 | 146 s → 89 s |
-| temporalio/sdk-go | 12 of 20 | 276 | 0 | 83 s → 65 s |
+| goravel/framework | 113 of 129 | 1388 | 107 | 56 s → 54 s, both passing |
+| temporalio/sdk-go | 12 of 20 | 276 | 0 | 51 s → 51 s, both passing |
 
 Suites left unchanged are mostly R006 (entry points that do setup) and R004.
-Verification rolled back nothing that the migration broke; four goravel
+Verification rolled back nothing that the migration broke; three goravel
 packages already fail under `-race -shuffle=on` and stay unchanged.
 
-Where it fell short: goravel's `broadcasting/console` passed one verification
-run but failed the later `go test`, because two of its tests now create and
-delete `app/` in the working directory at the same time. Analysis does not see
-filesystem paths, and one `-race -shuffle=on` run did not hit the overlap; a
-higher `--count` makes such flakes likelier to surface during verification.
-The machine was heavily loaded during this run, so the times are indicative.
+Wall time barely changes on these two repositories: their slowest packages
+stay sequential (P012 shared package variables, P013 working-directory
+files) or are bound by a few long tests, which `t.Parallel()` cannot split.
+The earlier run, `results/de07345` (146 s → 89 s), was taken under heavy
+machine load and overstates the gain.
+
+`results/de07345` also shows the one miss before P013: goravel's
+`broadcasting/console` passed verification but failed afterwards, because two
+tests created and deleted `app/` in the shared working directory. P013 now
+keeps such tests sequential.
