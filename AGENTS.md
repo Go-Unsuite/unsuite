@@ -25,6 +25,10 @@ The pipeline runs in this order, one package per stage:
 `bench/` pins real repositories and reproduces conversion and timing numbers
 on them (`bench/README.md`). Run it after changing analysis or rewriting.
 
+unsuite.dev is built from `site/` and `docs/` by `tools/sitegen`, a separate
+module: `go -C tools/sitegen run . -root ../.. -out ../../_site`. `docs/` is
+the only source of the manual; the build fails on a broken relative link.
+
 ## Run the tests
 
 ```sh

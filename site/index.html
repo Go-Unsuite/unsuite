@@ -32,6 +32,7 @@
         <a href="/#convert">Convert</a>
         <a href="/#commands">Commands</a>
         <a href="/#limits">Limits</a>
+        <a href="/docs/">Docs</a>
         <a href="https://github.com/mchau/unsuite">GitHub</a>
       </nav>
     </div>
@@ -46,14 +47,14 @@
         </div>
         <div class="hero-install">
           <p class="kicker" id="install-label">Install</p>
-          <pre class="install" tabindex="0" aria-labelledby="install-label"><code>go install <wbr>github.com/mchau/unsuite/cmd/unsuite@latest</code></pre>
+          <pre class="install" tabindex="0" aria-labelledby="install-label"><code>go install <wbr>github.com/mchau/unsuite<wbr>/cmd/unsuite@latest</code></pre>
           <p class="note">The <code>go</code> command must be at least as new as the language version of the module you point it at. This repository builds with Go 1.26.</p>
         </div>
       </div>
 
       <section id="convert">
         <h2>A suite, rewritten</h2>
-        <p class="prose">This is the rewards package from the repository, as <code>migrate --write</code> leaves it. Without <code>--write</code>, migrate prints a diff and leaves the tree alone. Comments stay on the lines they described. The <a href="#suite-run">suite entry point</a> becomes <a href="#parallel-test">TestRewards_GrantsReward</a>. The walkthrough of this file is the <a href="https://github.com/mchau/unsuite/blob/main/docs/tutorial.md">tutorial</a>.</p>
+        <p class="prose">This is the rewards package from the repository, as <code>migrate --write</code> leaves it. Without <code>--write</code>, migrate prints a diff and leaves the tree alone. Comments stay on the lines they described. The <a href="#suite-run">suite entry point</a> becomes <a href="#parallel-test">TestRewards_GrantsReward</a>. The walkthrough of this file is the <a href="/docs/tutorial/">tutorial</a>.</p>
         <div class="compare">
           <figure class="listing">
             <figcaption>
@@ -216,7 +217,7 @@
           <li>A base suite converts only together with every suite that embeds it.</li>
         </ul>
         <p class="prose">analyze still exits 0 when a report finding is the only issue. migrate exits 1, because that suite is left unchanged. Exit 2 means the command itself failed.</p>
-        <p class="prose">The manual is the <a href="https://github.com/mchau/unsuite/blob/main/docs/tutorial.md">tutorial</a>, the <a href="https://github.com/mchau/unsuite/blob/main/docs/examples/README.md">examples</a>, the <a href="https://github.com/mchau/unsuite/blob/main/docs/how-to.md">how-to</a>, the <a href="https://github.com/mchau/unsuite/blob/main/docs/cli.md">CLI reference</a>, and the <a href="https://github.com/mchau/unsuite/blob/main/docs/explanation.md">explanation</a>.</p>
+        <p class="prose">The manual is the <a href="/docs/tutorial/">tutorial</a>, the <a href="/docs/examples/">examples</a>, the <a href="/docs/how-to/">how-to</a>, the <a href="/docs/cli/">CLI reference</a>, and the <a href="/docs/explanation/">explanation</a>.</p>
       </section>
     </div>
   </main>

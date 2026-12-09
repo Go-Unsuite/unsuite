@@ -21,3 +21,6 @@ jobs:
         run: test -z "$(gofmt -l $(git ls-files '*.go' | grep -v '^testdata/'))"
       - run: go vet ./...
       - run: go test -race -shuffle=on ./...
+      # tools/sitegen is its own module; building the site checks docs links.
+      - name: site
+        run: go -C tools/sitegen vet . && go -C tools/sitegen run . -root ../.. -out ../../_site

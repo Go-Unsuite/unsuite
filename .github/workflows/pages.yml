@@ -1,11 +1,12 @@
 name: pages
 
-# Publishes site/ to GitHub Pages. The custom domain (site/CNAME) is set in
-# the repository's Pages settings, since a workflow deploy ignores CNAME.
+# Builds unsuite.dev from site/ and docs/ with tools/sitegen and publishes it
+# to GitHub Pages. The custom domain (site/CNAME) is set in the repository's
+# Pages settings, since a workflow deploy ignores CNAME.
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", "docs/**", "tools/sitegen/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -25,9 +26,15 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/sitegen/go.mod
+          cache-dependency-path: tools/sitegen/go.sum
+      # Fails on a broken relative link in docs/.
+      - run: go -C tools/sitegen run . -root ../.. -out ../../_site
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: site
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v5
