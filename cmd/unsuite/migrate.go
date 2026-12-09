@@ -14,9 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mchau/unsuite/internal/analysis"
 	"github.com/mchau/unsuite/internal/load"
-	"github.com/mchau/unsuite/internal/model"
 	"github.com/mchau/unsuite/internal/plan"
 	"github.com/mchau/unsuite/internal/rewrite"
 	"github.com/mchau/unsuite/internal/stdlib"
@@ -70,20 +68,11 @@ func migrate(o options, patterns []string) error {
 			return fmt.Errorf("suite pattern %q: %w", o.Suite, err)
 		}
 	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("migrate: working directory: %w", err)
-	}
 	ctx := context.Background()
-	packages, skipped, err := load.Packages(ctx, dir, patterns)
+	dir, discovered, analyzed, skipped, err := analyzeDir(ctx, "migrate", patterns, o.Trust)
 	if err != nil {
 		return err
 	}
-	discovered, err := model.Discover(packages, dir)
-	if err != nil {
-		return err
-	}
-	analyzed := analysis.AnalyzeWithOptions(discovered, analysis.Options{Trust: o.Trust, Dir: dir, Context: ctx})
 	planned, err := plan.Build(discovered, analyzed)
 	if err != nil {
 		return err
@@ -196,6 +185,7 @@ func migrate(o options, patterns []string) error {
 			}
 		}
 	}
+	describe(changes, sources, result.Files)
 	if o.JSON {
 		err = json.NewEncoder(os.Stdout).Encode(migrateReport{Schema: 1, Settings: o, Plan: planned, Diagnostics: result.Diagnostics, Verification: failures, Flaky: flakes, Changes: changes, Assertions: assertions, Skipped: skipped})
 	} else {
@@ -394,6 +384,7 @@ func readSources(dir string, planned *plan.Report) (map[string][]byte, error) {
 	return sources, nil
 }
 
+// diffs lists the files after differs from before in; describe adds the text.
 func diffs(before, after map[string][]byte) []change {
 	changes := []change{}
 	for name, data := range after {
@@ -401,25 +392,32 @@ func diffs(before, after map[string][]byte) []change {
 		if existed && string(old) == string(data) {
 			continue
 		}
-		from, to := "a/"+name, "b/"+name
-		if !existed {
+		changes = append(changes, change{Path: name, Created: !existed, Deleted: data == nil})
+	}
+	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
+	return changes
+}
+
+// describe fills in the unified diff of each change, once, for output.
+func describe(changes []change, before, after map[string][]byte) {
+	for i, c := range changes {
+		from, to := "a/"+c.Path, "b/"+c.Path
+		if c.Created {
 			from = "/dev/null"
 		}
-		if data == nil {
+		if c.Deleted {
 			to = "/dev/null"
 		}
 		text, err := difflib.GetUnifiedDiffString(difflib.UnifiedDiff{
-			A: lines(old), B: lines(data),
+			A: lines(before[c.Path]), B: lines(after[c.Path]),
 			FromFile: from, ToFile: to, Context: 3,
 		})
 		if err != nil {
 			// GetUnifiedDiffString fails only when writing to its buffer fails.
 			panic(err)
 		}
-		changes = append(changes, change{Path: name, Created: !existed, Deleted: data == nil, Diff: text})
+		changes[i].Diff = text
 	}
-	sort.Slice(changes, func(i, j int) bool { return changes[i].Path < changes[j].Path })
-	return changes
 }
 
 // lines splits data after each newline. Unlike difflib.SplitLines it adds no

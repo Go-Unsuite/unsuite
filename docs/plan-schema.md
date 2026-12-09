@@ -9,8 +9,9 @@ Each file has `package`, `path`, `suites`, and `tests`. Unlisted declarations an
 ordinary tests stay in their original files. Each suite has `name`, `position`,
 `action` (`convert` or `unchanged`), and `reasons`. A reason has `code`, `message`,
 and optionally the complete original analysis `finding`. Unchanged suites omit
-`conversion`. Report findings, unsupported subtest hooks, missing convertible
-analysis, and naming collisions leave a suite unchanged. `migrate` also leaves a
+`conversion`. Report findings, missing convertible analysis, and naming
+collisions leave a suite unchanged. A base suite and every suite embedding it
+then stay unchanged together, with reason code `base`. `migrate` also leaves a
 suite unchanged, with reason code `rewrite`, when the rewriter rejects it (for
 example a hook declaring `f`, the generated fixture variable).
 

@@ -29,12 +29,6 @@ import (
 	"github.com/mchau/unsuite/internal/model"
 )
 
-const (
-	assertPath  = "github.com/stretchr/testify/assert"
-	requirePath = "github.com/stretchr/testify/require"
-	suitePath   = "github.com/stretchr/testify/suite"
-)
-
 // Finding is an assertion left in testify form, with the reason.
 type Finding struct {
 	Position  model.Position `json:"position"`
@@ -132,16 +126,7 @@ func Apply(ctx context.Context, dir string, files map[string][]byte, changed []s
 			out[f.name] = f.result
 		}
 	}
-	sort.Slice(findings, func(i, j int) bool {
-		a, b := findings[i].Position, findings[j].Position
-		if a.File != b.File {
-			return a.File < b.File
-		}
-		if a.Line != b.Line {
-			return a.Line < b.Line
-		}
-		return a.Column < b.Column
-	})
+	sort.Slice(findings, func(i, j int) bool { return findings[i].Position.Less(findings[j].Position) })
 	return out, findings, nil
 }
 
@@ -259,7 +244,7 @@ func (r *rewriter) findLocals(f *file) {
 		if !ok || !isT || sel.Sel.Name != "New" {
 			return true
 		}
-		if fn, ok := r.info.Uses[sel.Sel].(*types.Func); ok && fn.Pkg() != nil && (fn.Pkg().Path() == assertPath || fn.Pkg().Path() == requirePath) {
+		if fn, ok := r.info.Uses[sel.Sel].(*types.Func); ok && fn.Pkg() != nil && (fn.Pkg().Path() == model.AssertPath || fn.Pkg().Path() == model.RequirePath) {
 			if obj := r.info.Defs[lhs]; obj != nil {
 				r.locals[obj] = &local{t: t, stmt: as, file: f}
 			}
@@ -437,7 +422,7 @@ func (r *rewriter) classify(f *file, call *ast.CallExpr) *assertion {
 		return nil
 	}
 	fn, ok := r.info.Uses[sel.Sel].(*types.Func)
-	if !ok || fn.Pkg() == nil || (fn.Pkg().Path() != assertPath && fn.Pkg().Path() != requirePath) {
+	if !ok || fn.Pkg() == nil || (fn.Pkg().Path() != model.AssertPath && fn.Pkg().Path() != model.RequirePath) {
 		return nil
 	}
 	sig := fn.Type().(*types.Signature)
@@ -445,7 +430,7 @@ func (r *rewriter) classify(f *file, call *ast.CallExpr) *assertion {
 	if res := sig.Results(); res.Len() > 1 || (res.Len() == 1 && !types.Identical(res.At(0).Type(), types.Typ[types.Bool])) {
 		return nil
 	}
-	a := &assertion{name: fn.Name(), require: fn.Pkg().Path() == requirePath, call: call}
+	a := &assertion{name: fn.Name(), require: fn.Pkg().Path() == model.RequirePath, call: call}
 	params, args := sig.Params().Len(), call.Args
 	if sig.Recv() == nil {
 		if params == 0 || !isTestingT(sig.Params().At(0).Type()) {
@@ -618,7 +603,7 @@ func (r *rewriter) fixtures(files []*file) fixtureCleanup {
 			}
 			index := 0
 			for _, field := range st.Fields.List {
-				if len(field.Names) == 0 && isNamedPointer(r.info.TypeOf(field.Type), assertPath, "Assertions") {
+				if len(field.Names) == 0 && isNamedPointer(r.info.TypeOf(field.Type), model.AssertPath, "Assertions") {
 					found[obj] = &fixture{field: field, index: index}
 				}
 				index += max(len(field.Names), 1)
@@ -837,7 +822,7 @@ func (r *rewriter) apply(f *file, c fixtureCleanup) error {
 	}
 	for _, im := range append([]*ast.ImportSpec{}, parsed.Imports...) {
 		p, _ := strconv.Unquote(im.Path.Value)
-		if (p == assertPath || p == requirePath) && !astutil.UsesImport(parsed, p) {
+		if (p == model.AssertPath || p == model.RequirePath) && !astutil.UsesImport(parsed, p) {
 			name := ""
 			if im.Name != nil {
 				name = im.Name.Name
@@ -908,12 +893,8 @@ func isTestingT(t types.Type) bool {
 }
 
 func isNamedPointer(t types.Type, pkg, name string) bool {
-	p, ok := t.(*types.Pointer)
-	if !ok {
-		return false
-	}
-	n, ok := p.Elem().(*types.Named)
-	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == pkg && n.Obj().Name() == name
+	_, ok := types.Unalias(t).(*types.Pointer)
+	return ok && model.IsNamed(t, pkg, name)
 }
 
 func hasMethods(t types.Type, names ...string) bool {
@@ -948,18 +929,8 @@ func hasTField(t types.Type, pkg *types.Package) bool {
 }
 
 func embedsSuite(t types.Type) bool {
-	s := structOf(t)
-	if s == nil {
-		return false
-	}
-	for i := range s.NumFields() {
-		if f := s.Field(i); f.Embedded() {
-			if n, ok := f.Type().(*types.Named); ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == suitePath {
-				return true
-			}
-		}
-	}
-	return false
+	n := model.NamedOf(t)
+	return n != nil && model.DirectSuite(n)
 }
 
 func isString(t types.Type) bool {

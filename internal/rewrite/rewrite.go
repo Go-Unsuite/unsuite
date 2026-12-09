@@ -6,8 +6,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -235,12 +237,7 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 			return nil, err
 		}
 	}
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
+	for _, name := range sortedNames(files) {
 		f := files[name]
 		if !f.changed {
 			continue
@@ -267,14 +264,8 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 		if a.Package != b.Package {
 			return a.Package < b.Package
 		}
-		if a.Position.File != b.Position.File {
-			return a.Position.File < b.Position.File
-		}
-		if a.Position.Line != b.Position.Line {
-			return a.Position.Line < b.Position.Line
-		}
-		if a.Position.Column != b.Position.Column {
-			return a.Position.Column < b.Position.Column
+		if a.Position != b.Position {
+			return a.Position.Less(b.Position)
 		}
 		return a.Suite < b.Suite
 	})
@@ -348,7 +339,7 @@ func inheritHooks(files map[string]*sourceFile, original, pkg, base string, meth
 	for _, m := range methods {
 		found := ""
 		dst.Inspect(m.fn, func(n dst.Node) bool {
-			if sel, ok := n.(*dst.SelectorExpr); ok && hook(sel.Sel.Name) {
+			if sel, ok := n.(*dst.SelectorExpr); ok && model.IsHook(sel.Sel.Name) {
 				if field, ok := sel.X.(*dst.SelectorExpr); ok && field.Sel.Name == base {
 					found = sel.Sel.Name
 				}
@@ -360,15 +351,6 @@ func inheritHooks(files map[string]*sourceFile, original, pkg, base string, meth
 		}
 	}
 	return nil
-}
-
-// hook reports a testify lifecycle method name.
-func hook(name string) bool {
-	switch name {
-	case "SetupSuite", "TearDownSuite", "SetupTest", "TearDownTest", "BeforeTest", "AfterTest", "SetupSubTest", "TearDownSubTest":
-		return true
-	}
-	return false
 }
 
 func receiverType(fn *dst.FuncDecl) string {
@@ -403,7 +385,7 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 	c := s.Conversion
 	base := c.Fixture.Base
 	if base != nil && c.Fixture.Shared != "" {
-		return fmt.Errorf("a suite with a base suite and SetupSuite is not converted")
+		return fmt.Errorf("the plan shares a fixture that embeds base fixture %s", base.Type)
 	}
 	var typeDecl *dst.GenDecl
 	var spec *dst.TypeSpec
@@ -652,7 +634,7 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 		}
 	}
 	packageNames := map[string]string{"testing": "testing", "assert": "assert", "require": "require", "sync": "sync", "os": "os"}
-	knownPaths := map[string]string{"testing": "testing", "github.com/stretchr/testify/assert": "assert", "github.com/stretchr/testify/require": "require"}
+	knownPaths := map[string]string{"testing": "testing", model.AssertPath: "assert", model.RequirePath: "require"}
 	seenAliases := map[string]string{}
 	for _, f := range append([]*sourceFile{target}, contributors...) {
 		for _, im := range f.tree.Imports {
@@ -676,21 +658,25 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 			}
 		}
 	}
-	template := `package fixture
-func constructor(t *testing.T) *fixtureType {
- t.Helper()
- f := &fixtureType{Assertions: assert.New(t), t: t}
- return f
-}
+	// Require comes second and withT last in the templates that hold them.
+	const requireText, withTText = `
 func (f *fixtureType) Require() *require.Assertions {
  return require.New(f.t)
 }
+`, `
 func (f *fixtureType) withT(t *testing.T) func() {
  assertions, parent := f.Assertions, f.t
  f.Assertions, f.t = assert.New(t), t
  return func() { f.Assertions, f.t = assertions, parent }
 }
 `
+	template := `package fixture
+func constructor(t *testing.T) *fixtureType {
+ t.Helper()
+ f := &fixtureType{Assertions: assert.New(t), t: t}
+ return f
+}
+` + requireText + withTText
 	if base != nil {
 		// The base fixture holds the assertions and t, and provides Require
 		// and withT.
@@ -720,9 +706,7 @@ func constructor(t *testing.T) *fixtureType {
  f.Assertions, f.t = assert.New(t), t
  return f
 }
-func (f *fixtureType) Require() *require.Assertions {
- return require.New(f.t)
-}
+` + requireText + `
 var sharedVar struct {
  once    sync.Once
  fixture *fixtureType
@@ -733,12 +717,7 @@ func TestMain(m *testing.M) {
  }
  os.Exit(code)
 }
-func (f *fixtureType) withT(t *testing.T) func() {
- assertions, parent := f.Assertions, f.t
- f.Assertions, f.t = assert.New(t), t
- return func() { f.Assertions, f.t = assertions, parent }
-}
-`
+` + withTText
 	}
 	scaffold, err := decorator.Parse(template)
 	if err != nil {
@@ -1052,7 +1031,7 @@ func (f *fixtureType) withT(t *testing.T) func() {
 		}
 	}
 	// A derived fixture gets its assertions from the base fixture.
-	for _, p := range []string{"github.com/stretchr/testify/assert", "github.com/stretchr/testify/require"} {
+	for _, p := range []string{model.AssertPath, model.RequirePath} {
 		if base == nil {
 			addImport(target, &dst.ImportSpec{Path: &dst.BasicLit{Kind: token.STRING, Value: strconv.Quote(p)}})
 		}
@@ -1101,12 +1080,7 @@ func (f *fixtureType) withT(t *testing.T) func() {
 const promoted = "<promoted>"
 
 func sortedNames(files map[string]*sourceFile) []string {
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(files))
 }
 
 func reserved(name string) bool {
@@ -1556,7 +1530,7 @@ func finishImports(f *sourceFile) error {
 		if err != nil {
 			return err
 		}
-		if f.split || p == "github.com/stretchr/testify/suite" {
+		if f.split || p == model.SuitePath {
 			name, err := importName(im)
 			if err != nil {
 				return err
@@ -1600,7 +1574,7 @@ func finishImports(f *sourceFile) error {
 	f.tree.Decls = decls
 	// Newly added testify imports form their own group after standard imports.
 	for _, im := range f.tree.Imports {
-		if im.Path.Value == strconv.Quote("github.com/stretchr/testify/assert") {
+		if im.Path.Value == strconv.Quote(model.AssertPath) {
 			im.Decs.Before = dst.EmptyLine
 		}
 	}

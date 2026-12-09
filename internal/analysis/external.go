@@ -65,24 +65,29 @@ func runExternal(p model.PackageFacts, report func(string, string, string, goana
 
 func externalSubject(p model.PackageFacts, at token.Pos, suites []Suite) (string, string) {
 	for _, fn := range p.Functions {
-		if fn.Declaration == nil || at < fn.Declaration.Pos() || at >= fn.Declaration.End() {
-			continue
+		if fn.Declaration != nil && fn.Declaration.Pos() <= at && at < fn.Declaration.End() {
+			return functionSubject(p, fn, at, suites)
 		}
-		recv := receiver(fn.Object)
-		for _, s := range suites {
-			if s.Package == p.Path && s.Name == recv {
-				if hook(fn.Name) {
-					return recv, ""
-				}
-				if isTestMethod(fn.Name) {
-					return recv, externalSubtest(fn.Subtests, at, fn.Name)
-				}
-				return "", ""
+	}
+	return "", ""
+}
+
+// functionSubject names the suite and test that own position at in fn.
+func functionSubject(p model.PackageFacts, fn model.FunctionFacts, at token.Pos, suites []Suite) (string, string) {
+	recv := receiver(fn.Object)
+	for _, s := range suites {
+		if s.Package == p.Path && s.Name == recv {
+			if model.IsHook(fn.Name) {
+				return recv, ""
 			}
+			if isTestMethod(fn.Name) {
+				return recv, externalSubtest(fn.Subtests, at, fn.Name)
+			}
+			return "", ""
 		}
-		if recv == "" && isTestMethod(fn.Name) {
-			return "", externalSubtest(fn.Subtests, at, fn.Name)
-		}
+	}
+	if recv == "" && isTestMethod(fn.Name) {
+		return "", externalSubtest(fn.Subtests, at, fn.Name)
 	}
 	return "", ""
 }
@@ -99,8 +104,13 @@ func externalSubtest(subtests []model.SubtestFacts, at token.Pos, parent string)
 
 type externalOwner struct{ pkg, suite, test string }
 
+// externalIndex maps each function to the tests and hooks that reach it. It
+// is built once, on the first helper diagnostic, from one call-graph walk per
+// test and hook.
+type externalIndex map[string][]externalOwner
+
 // Helpers inherit the subjects that reach them, including callers in other packages.
-func externalSubjects(discovered *model.Report, graph *callGraph, p model.PackageFacts, at token.Pos, suites []Suite) []externalOwner {
+func externalSubjects(discovered *model.Report, graph *callGraph, index *externalIndex, p model.PackageFacts, at token.Pos, suites []Suite) []externalOwner {
 	suite, test := externalSubject(p, at, suites)
 	if suite != "" || test != "" {
 		return []externalOwner{{p.Path, suite, test}}
@@ -112,25 +122,26 @@ func externalSubjects(discovered *model.Report, graph *callGraph, p model.Packag
 			break
 		}
 	}
-	var owners []externalOwner
-	if target != "" {
+	if target != "" && *index == nil {
+		*index = externalIndex{}
 		for _, caller := range discovered.Packages {
 			for _, fn := range caller.Functions {
-				s, t := externalSubject(caller, fn.Declaration.Pos(), suites)
+				s, t := functionSubject(caller, fn, fn.Declaration.Pos(), suites)
 				if s == "" && t == "" {
 					continue
 				}
+				seen := map[string]bool{}
 				for _, reached := range graph.reachable(fn) {
-					if functionKey(reached.Object) == target {
-						owners = append(owners, externalOwner{caller.Path, s, t})
-						break
+					if key := functionKey(reached.Object); !seen[key] {
+						seen[key] = true
+						(*index)[key] = append((*index)[key], externalOwner{caller.Path, s, t})
 					}
 				}
 			}
 		}
 	}
-	if len(owners) == 0 {
-		return []externalOwner{{pkg: p.Path}}
+	if owners := (*index)[target]; target != "" && len(owners) > 0 {
+		return owners
 	}
-	return owners
+	return []externalOwner{{pkg: p.Path}}
 }

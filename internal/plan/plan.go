@@ -5,6 +5,7 @@ import (
 	"errors"
 	"go/ast"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -218,16 +219,7 @@ func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error)
 	for id := range suites {
 		ids = append(ids, id)
 	}
-	sort.Slice(ids, func(i, j int) bool {
-		a, b := ids[i].pos, ids[j].pos
-		if a.File != b.File {
-			return a.File < b.File
-		}
-		if a.Line != b.Line {
-			return a.Line < b.Line
-		}
-		return a.Column < b.Column
-	})
+	sort.Slice(ids, func(i, j int) bool { return ids[i].pos.Less(ids[j].pos) })
 	for _, id := range ids {
 		s := suites[id]
 		hooks := map[string]bool{}
@@ -238,6 +230,10 @@ func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error)
 			continue
 		}
 		l := lifecycle{reason: suiteHookHazard(discovered, s, method(discovered, s, "SetupSuite"), false, map[*ast.FuncDecl]bool{})}
+		if l.reason == "" && s.Base != "" {
+			// A shared copy cannot hold the base fixture, which is per test.
+			l.reason = "its fixture embeds the base fixture of " + s.Base + ", which each test builds for itself"
+		}
 		if l.reason == "" && hooks["TearDownSuite"] {
 			dir := path.Dir(s.Position.File)
 			_, taken := testMainOwner[dir]
@@ -306,11 +302,19 @@ func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error)
 			}
 		}
 	}
+	// Files map to every package (test variants included) that compiles them.
+	filePackages := map[string][]string{}
+	for _, p := range discovered.Packages {
+		for _, file := range p.Files {
+			name := p.Position(file.Pos()).File
+			filePackages[name] = append(filePackages[name], p.Path)
+		}
+	}
 	for id, s := range suites {
 		result := Suite{Name: s.Name, Position: s.Position, Base: s.Base, Action: Convert, Reasons: []Reason{}}
 		a, known := eligibility[id]
 		for _, f := range analyzed.Findings {
-			if suiteFinding(discovered, s, f) && f.Severity == "report" {
+			if suiteFinding(discovered, filePackages, s, f) && f.Severity == "report" {
 				finding := f
 				result.Reasons = append(result.Reasons, Reason{Code: f.RuleID, Message: f.Reason, Finding: &finding})
 			}
@@ -332,7 +336,7 @@ func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error)
 						c.Tests[i].Parallel = m.CanRunInParallel
 					}
 				}
-				if blocked(analyzed.Findings, func(f model.Finding) bool { return suiteFinding(discovered, s, f) }, c.Tests[i].Method.Name) {
+				if blocked(analyzed.Findings, func(f model.Finding) bool { return suiteFinding(discovered, filePackages, s, f) }, c.Tests[i].Method.Name) {
 					c.Tests[i].Parallel = false
 				}
 			}
@@ -381,6 +385,7 @@ func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error)
 		}
 		return a.Path < b.Path
 	})
+	pairBases(report.Files)
 	return report, nil
 }
 
@@ -417,6 +422,44 @@ func lowerInitial(name string) string {
 		r[i] = unicode.ToLower(r[i])
 	}
 	return string(r)
+}
+
+// pairBases leaves a base suite and every suite embedding it unchanged when
+// any of them is: their fixtures share the base fixture's type.
+func pairBases(files []File) {
+	type key struct{ pkg, name string }
+	all := map[key]*Suite{}
+	for i := range files {
+		for j := range files[i].Suites {
+			all[key{files[i].Package, files[i].Suites[j].Name}] = &files[i].Suites[j]
+		}
+	}
+	keep := func(s *Suite, message string) bool {
+		if s.Action == Unchanged {
+			return false
+		}
+		s.Action, s.Conversion = Unchanged, nil
+		s.Reasons = append(s.Reasons, Reason{Code: "base", Message: message})
+		return true
+	}
+	for changed := true; changed; {
+		changed = false
+		for i := range files {
+			for j := range files[i].Suites {
+				s := &files[i].Suites[j]
+				base := all[key{files[i].Package, s.Base}]
+				if s.Base == "" || base == nil {
+					continue
+				}
+				switch {
+				case s.Action == Unchanged:
+					changed = keep(base, s.Name+", which embeds it, stays unchanged.") || changed
+				case base.Action == Unchanged:
+					changed = keep(s, "Its base suite "+s.Base+" stays unchanged.") || changed
+				}
+			}
+		}
+	}
 }
 
 // snake turns ProviderRepository into provider_repository and HTTPClient
@@ -469,8 +512,9 @@ func conversion(s model.Suite) *Conversion {
 	}
 	sortJSON(c.Fixture.Fields)
 	// Cleanup entries are registration order: t.Cleanup executes in reverse.
-	rank := map[string]int{"SetupSuite": 0, "SetupTest": 1, "BeforeTest": 2, "TearDownSuite": 3, "TearDownTest": 4, "AfterTest": 5, "SetupSubTest": 6, "TearDownSubTest": 7}
-	sort.Slice(c.Hooks, func(i, j int) bool { return rank[c.Hooks[i].Method.Name] < rank[c.Hooks[j].Method.Name] })
+	sort.Slice(c.Hooks, func(i, j int) bool {
+		return slices.Index(model.Hooks, c.Hooks[i].Method.Name) < slices.Index(model.Hooks, c.Hooks[j].Method.Name)
+	})
 	sortJSON(c.Helpers)
 	sortJSON(c.Tests)
 	sortJSON(c.EntryPoints)
@@ -488,21 +532,16 @@ func capitalized(name string) string {
 // Findings carry no package field. Resolve their file through typed package
 // facts, then match the suite identity within that package. Without facts,
 // require an exact file belonging to the suite, never just its directory.
-func suiteFinding(discovered *model.Report, s model.Suite, f model.Finding) bool {
+func suiteFinding(discovered *model.Report, filePackages map[string][]string, s model.Suite, f model.Finding) bool {
 	if f.Suite != s.Name {
 		return false
 	}
-	packageMatch := false
-	for _, p := range discovered.Packages {
-		for _, file := range p.Files {
-			if p.Position(file.Pos()).File == f.Position.File {
-				if p.Path != s.Package {
-					return false
-				}
-				packageMatch = true
-			}
+	for _, pkg := range filePackages[f.Position.File] {
+		if pkg != s.Package {
+			return false
 		}
 	}
+	packageMatch := len(filePackages[f.Position.File]) > 0
 	if f.Position.File == s.Position.File {
 		return true
 	}
@@ -533,10 +572,8 @@ func suiteFinding(discovered *model.Report, s model.Suite, f model.Finding) bool
 
 func blocked(findings []model.Finding, matches func(model.Finding) bool, test string) bool {
 	for _, f := range findings {
-		if matches(f) && (f.Test == test || f.Test == "") {
-			if f.Severity == "report" || f.Severity == "error" || f.Severity == "blocks-parallel" {
-				return true
-			}
+		if (f.Test == test || f.Test == "") && (f.Severity == "report" || f.Severity == "error" || f.Severity == "blocks-parallel") && matches(f) {
+			return true
 		}
 	}
 	return false

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -124,35 +125,24 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 	graph := newCallGraph(discovered, options)
 	// Generated fixtures are built on these packages, and their assertions are
 	// designed for concurrent tests; analysis still follows them for P001/P002.
-	trusted := map[string]bool{"github.com/stretchr/testify/assert": true, "github.com/stretchr/testify/require": true, "github.com/stretchr/testify/suite": true, "github.com/stretchr/testify/mock": true}
+	trusted := map[string]bool{model.AssertPath: true, model.RequirePath: true, model.SuitePath: true, model.MockPath: true}
 	for _, path := range options.Trust {
 		trusted[path] = true
 	}
+	unresolved := func(suite, test string, pos model.Position, callback string) {
+		add("P007", "warning", suite, test, pos, "calls unresolved t.Run callback "+callback+" which may touch global state", "Use a statically resolvable callback and analyze its global state use.")
+	}
 	checkCalls := func(root model.FunctionFacts, suite, test string) {
-		writeFinding := func(write model.Reference) {
-			add("P012", "blocks-parallel", suite, test, write.Position, "Write to shared package variable "+write.Object.Name()+" can race with other tests.", "Move "+write.Object.Name()+" into per-test state and pass that state explicitly to helpers.")
-		}
-		var shared func(model.FunctionFacts)
-		shared = func(fn model.FunctionFacts) {
-			for _, write := range fn.SharedWrites {
-				writeFinding(write)
+		shared := func(fn model.FunctionFacts) {
+			for _, write := range sharedWrites(fn.SharedWrites, fn.Subtests) {
+				add("P012", "blocks-parallel", suite, test, write.Position, "Write to shared package variable "+write.Object.Name()+" can race with other tests.", "Move "+write.Object.Name()+" into per-test state and pass that state explicitly to helpers.")
 			}
-			var subs func([]model.SubtestFacts)
-			subs = func(entries []model.SubtestFacts) {
-				for _, sub := range entries {
-					for _, write := range sub.SharedWrites {
-						writeFinding(write)
-					}
-					subs(sub.Subtests)
-				}
-			}
-			subs(fn.Subtests)
 		}
 		shared(root)
 
 		for _, reached := range graph.reachable(root) {
 			if reached.Callback != "" {
-				add("P007", "warning", suite, test, reached.Position, "calls unresolved t.Run callback "+reached.Callback+" which may touch global state", "Use a statically resolvable callback and analyze its global state use.")
+				unresolved(suite, test, reached.Position, reached.Callback)
 				continue
 			}
 			obj := reached.Object
@@ -228,7 +218,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 		for _, sub := range subtests {
 			name := parent + "/" + sub.Name
 			if sub.Unresolved != "" {
-				add("P007", "warning", suite, name, sub.Position, "calls unresolved t.Run callback "+sub.Unresolved+" which may touch global state", "Use a statically resolvable callback and analyze its global state use.")
+				unresolved(suite, name, sub.Position, sub.Unresolved)
 			}
 			checkCalls(model.FunctionFacts{Calls: sub.Calls, SharedWrites: sub.SharedWrites}, suite, name)
 			checkSubtests(sub.Subtests, suite, name)
@@ -272,7 +262,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 			// helpers becomes a shared fixture that this suite's fixture embeds.
 			problem := baseProblem(r.Suites, s.Package, s.Base)
 			for _, field := range st.Embedded {
-				if named(field.Type(), "github.com/stretchr/testify/suite", "Suite") {
+				if model.IsNamed(field.Type(), model.SuitePath, "Suite") {
 					continue
 				}
 				if !suiteType(field.Type(), map[types.Type]bool{}) {
@@ -286,6 +276,11 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 					report("R001", p.Position(field.Pos()), "Embedded custom base suite is left unchanged: only a base suite declared in this package, embedded by value and itself embedding suite.Suite, converts.", "Embed the base by value from this package, or replace it with a direct suite.Suite embedding and move its fields and methods onto this suite.")
 				}
 			}
+			if s.Base != "" && problem == "" {
+				if pos, why := baseHookCall(p, st.Name, s.Base); why != "" {
+					report("R001", pos, "Embedded base suite "+s.Base+" is left unchanged: "+why+".", "Call "+s.Base+".SetupTest() only as the first statement of SetupTest and "+s.Base+".TearDownTest() only as the last statement of TearDownTest, as the base fixture's constructor runs them in that order.")
+				}
+			}
 			for i := 0; i < st.Methods.Len(); i++ {
 				sel := st.Methods.At(i)
 				// SetupTest and TearDownTest from a convertible base run in its
@@ -293,7 +288,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 				if s.Base != "" && problem == "" && len(sel.Index()) == 2 && (sel.Obj().Name() == "SetupTest" || sel.Obj().Name() == "TearDownTest") {
 					continue
 				}
-				if hook(sel.Obj().Name()) && len(sel.Index()) > 1 {
+				if model.IsHook(sel.Obj().Name()) && len(sel.Index()) > 1 {
 					report("R002", st.Position, "Indirect implementation of "+sel.Obj().Name()+" through embedding is left unchanged.", "Declare "+sel.Obj().Name()+" directly on "+st.Name+" and move the embedded hook body into it.")
 				}
 			}
@@ -433,7 +428,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 						}
 						for _, h := range p.Functions {
 							// A base suite's hooks run around this test too.
-							if (receiver(h.Object) == recv || (base != "" && receiver(h.Object) == base)) && hook(h.Name) {
+							if (receiver(h.Object) == recv || (base != "" && receiver(h.Object) == base)) && model.IsHook(h.Name) {
 								check(h, recv, fn.Name)
 								checkCalls(h, recv, fn.Name)
 							}
@@ -460,7 +455,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 					return true
 				}
 				obj := p.TypesInfo.Uses[id]
-				if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != "github.com/stretchr/testify/mock" {
+				if obj == nil || obj.Pkg() == nil || obj.Pkg().Path() != model.MockPath {
 					return true
 				}
 				suite, test := "", ""
@@ -513,6 +508,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 			sharedWrites[finding.Position] = true
 		}
 	}
+	var index externalIndex
 	for _, p := range discovered.Packages {
 		if options.OwnOnly {
 			break
@@ -523,7 +519,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 			if id == "flakylint/parallelglobal" && sharedWrites[pos] {
 				return
 			}
-			subjects := externalSubjects(discovered, graph, p, diagnostic.Pos, r.Suites)
+			subjects := externalSubjects(discovered, graph, &index, p, diagnostic.Pos, r.Suites)
 			for _, subject := range subjects {
 				currentPackage = subject.pkg
 				if subject.suite == "" && subject.test == "" {
@@ -563,7 +559,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 	sort.Slice(r.Findings, func(i, j int) bool {
 		a, b := r.Findings[i], r.Findings[j]
 		if a.Position != b.Position {
-			return less(a.Position, b.Position)
+			return a.Position.Less(b.Position)
 		}
 		if a.RuleID != b.RuleID {
 			return a.RuleID < b.RuleID
@@ -587,47 +583,26 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 	return r
 }
 
-func less(a, b model.Position) bool {
-	if a.File != b.File {
-		return a.File < b.File
-	}
-	if a.Line != b.Line {
-		return a.Line < b.Line
-	}
-	return a.Column < b.Column
-}
 func receiver(f *types.Func) string {
 	s := f.Type().(*types.Signature)
 	if s.Recv() == nil {
 		return ""
 	}
-	n := typeName(s.Recv().Type())
+	n := model.NamedOf(s.Recv().Type())
 	if n == nil {
 		return ""
 	}
 	return n.Obj().Name()
-}
-func typeName(t types.Type) *types.Named {
-	t = types.Unalias(t)
-	if p, ok := t.(*types.Pointer); ok {
-		t = types.Unalias(p.Elem())
-	}
-	n, _ := t.(*types.Named)
-	return n
-}
-func named(t types.Type, path, name string) bool {
-	n := typeName(t)
-	return n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == path && n.Obj().Name() == name
 }
 func suiteType(t types.Type, seen map[types.Type]bool) bool {
 	if seen[t] {
 		return false
 	}
 	seen[t] = true
-	if named(t, "github.com/stretchr/testify/suite", "Suite") {
+	if model.IsNamed(t, model.SuitePath, "Suite") {
 		return true
 	}
-	n := typeName(t)
+	n := model.NamedOf(t)
 	if n == nil {
 		return false
 	}
@@ -648,7 +623,7 @@ func containsMock(t types.Type, seen map[types.Type]bool) bool {
 		return false
 	}
 	seen[t] = true
-	if n := typeName(t); n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "github.com/stretchr/testify/mock" {
+	if n := model.NamedOf(t); n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == model.MockPath {
 		return true
 	}
 	switch t := t.(type) {
@@ -671,12 +646,83 @@ func containsMock(t types.Type, seen map[types.Type]bool) bool {
 	}
 	return false
 }
-func hook(name string) bool {
-	switch name {
-	case "SetupSuite", "TearDownSuite", "SetupTest", "TearDownTest", "BeforeTest", "AfterTest", "SetupSubTest", "TearDownSubTest":
-		return true
+
+// baseHookCall finds where derived, which embeds base, calls base's hooks
+// other than as the base fixture's constructor does: s.Base.SetupTest() first
+// in SetupTest and s.Base.TearDownTest() last in TearDownTest. A derived hook
+// that replaces the base's without that call is reported too, since the
+// constructor would run the base hook anyway.
+func baseHookCall(p model.PackageFacts, derived, base string) (model.Position, string) {
+	baseHas := map[string]bool{}
+	for _, fn := range p.Functions {
+		if receiver(fn.Object) == base {
+			baseHas[fn.Name] = true
+		}
 	}
-	return false
+	// call returns the base hook stmt calls, or "".
+	call := func(stmt ast.Stmt) string {
+		es, ok := stmt.(*ast.ExprStmt)
+		if !ok {
+			return ""
+		}
+		c, ok := es.X.(*ast.CallExpr)
+		if !ok {
+			return ""
+		}
+		sel, ok := c.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return ""
+		}
+		if field, ok := sel.X.(*ast.SelectorExpr); ok && field.Sel.Name == base && model.IsHook(sel.Sel.Name) {
+			return sel.Sel.Name
+		}
+		return ""
+	}
+	for _, fn := range p.Functions {
+		if receiver(fn.Object) != derived || fn.Declaration == nil || fn.Declaration.Body == nil {
+			continue
+		}
+		list := fn.Declaration.Body.List
+		var allowed ast.Stmt
+		switch {
+		case fn.Name == "SetupTest" && baseHas["SetupTest"]:
+			if len(list) == 0 || call(list[0]) != "SetupTest" {
+				return fn.Position, "SetupTest replaces " + base + ".SetupTest without calling it as its first statement"
+			}
+			allowed = list[0]
+		case fn.Name == "TearDownTest" && baseHas["TearDownTest"]:
+			if len(list) == 0 || call(list[len(list)-1]) != "TearDownTest" {
+				return fn.Position, "TearDownTest replaces " + base + ".TearDownTest without calling it as its last statement"
+			}
+			allowed = list[len(list)-1]
+		}
+		var pos model.Position
+		why := ""
+		ast.Inspect(fn.Declaration.Body, func(n ast.Node) bool {
+			if n == allowed || why != "" {
+				return false
+			}
+			if sel, ok := n.(*ast.SelectorExpr); ok && model.IsHook(sel.Sel.Name) {
+				if field, ok := sel.X.(*ast.SelectorExpr); ok && field.Sel.Name == base {
+					pos, why = p.Position(sel.Pos()), fn.Name+" calls "+base+"."+sel.Sel.Name+", which the base fixture's constructor already runs"
+				}
+			}
+			return why == ""
+		})
+		if why != "" {
+			return pos, why
+		}
+	}
+	return model.Position{}, ""
+}
+
+// sharedWrites returns writes, then those of subtests and their subtests.
+func sharedWrites(writes []model.Reference, subtests []model.SubtestFacts) []model.Reference {
+	writes = slices.Clip(writes) // append must not write into the model's array
+	for _, sub := range subtests {
+		writes = append(writes, sharedWrites(sub.SharedWrites, sub.Subtests)...)
+	}
+	return writes
 }
 
 // baseProblem says why base, the embedded base suite of a derived suite in
@@ -826,16 +872,15 @@ func analyzeSuiteState(s model.Suite, add func(string, string, string, string, m
 }
 
 func misspelledHook(name string) string {
-	if hook(name) {
+	if model.IsHook(name) {
 		return ""
 	}
-	hooks := []string{"SetupSuite", "TearDownSuite", "SetupTest", "TearDownTest", "BeforeTest", "AfterTest", "SetupSubTest", "TearDownSubTest"}
-	for _, intended := range hooks {
+	for _, intended := range model.Hooks {
 		if strings.EqualFold(name, intended) {
 			return intended
 		}
 	}
-	for _, intended := range hooks {
+	for _, intended := range model.Hooks {
 		if oneLetterSlip(name, intended) {
 			return intended
 		}
@@ -994,7 +1039,7 @@ func newCallGraph(report *model.Report, options Options) *callGraph {
 	}
 	for _, p := range report.Packages {
 		for _, fn := range p.Functions {
-			if isTestMethod(fn.Name) || hook(fn.Name) {
+			if isTestMethod(fn.Name) || model.IsHook(fn.Name) {
 				calls(fn.Calls, fn.Subtests)
 			}
 		}
@@ -1234,7 +1279,7 @@ func functionKey(fn *types.Func) string {
 	}
 	key := fn.Pkg().Path() + "."
 	if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
-		if named := typeName(sig.Recv().Type()); named != nil {
+		if named := model.NamedOf(sig.Recv().Type()); named != nil {
 			key += named.Obj().Name() + "."
 		}
 	}

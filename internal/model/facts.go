@@ -202,7 +202,7 @@ func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts
 				ast.Inspect(d.Body, func(n ast.Node) bool {
 					if id, ok := n.(*ast.Ident); ok {
 						used := p.TypesInfo.Uses[id]
-						if used != nil && used.Pkg() != nil && used.Pkg().Path() == "github.com/stretchr/testify/mock" {
+						if used != nil && used.Pkg() != nil && used.Pkg().Path() == MockPath {
 							f.MockUses = append(f.MockUses, Reference{used, pos(id.Pos())})
 						}
 					}
@@ -245,7 +245,7 @@ func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts
 					}
 					return true
 				})
-				sort.SliceStable(f.SharedWrites, func(i, j int) bool { return positionLess(f.SharedWrites[i].Position, f.SharedWrites[j].Position) })
+				sort.SliceStable(f.SharedWrites, func(i, j int) bool { return f.SharedWrites[i].Position.Less(f.SharedWrites[j].Position) })
 				facts.Functions = append(facts.Functions, f)
 			}
 		}
@@ -260,7 +260,7 @@ func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts
 				start, end := pos(sub.Body.Pos()), pos(sub.Body.End())
 				for _, fn := range facts.Functions {
 					for _, write := range fn.SharedWrites {
-						if write.Position.File == start.File && !positionLess(write.Position, start) && positionLess(write.Position, end) {
+						if write.Position.File == start.File && !write.Position.Less(start) && write.Position.Less(end) {
 							sub.SharedWrites = append(sub.SharedWrites, write)
 						}
 					}
@@ -273,8 +273,8 @@ func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts
 		annotate(facts.Functions[i].Subtests)
 	}
 	collectSafetyFacts(&facts)
-	sort.Slice(facts.Structs, func(i, j int) bool { return positionLess(facts.Structs[i].Position, facts.Structs[j].Position) })
-	sort.Slice(facts.Functions, func(i, j int) bool { return positionLess(facts.Functions[i].Position, facts.Functions[j].Position) })
+	sort.Slice(facts.Structs, func(i, j int) bool { return facts.Structs[i].Position.Less(facts.Structs[j].Position) })
+	sort.Slice(facts.Functions, func(i, j int) bool { return facts.Functions[i].Position.Less(facts.Functions[j].Position) })
 	return facts
 }
 
@@ -452,14 +452,14 @@ func bindSafetyValue(lhs, rhs ast.Expr, object func(ast.Expr) types.Object, orig
 		}
 	}
 	if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Assert" || sel.Sel.Name == "Require") {
-		if method, ok := object(sel).(*types.Func); ok && method.Pkg() != nil && method.Pkg().Path() == "github.com/stretchr/testify/suite" {
+		if method, ok := object(sel).(*types.Func); ok && method.Pkg() != nil && method.Pkg().Path() == SuitePath {
 			fixtures[obj] = origin(object(sel.X))
 		}
 	}
 }
 
 func databaseType(t types.Type) bool {
-	n := underlyingNamed(t)
+	n := NamedOf(t)
 	if n == nil || n.Obj().Pkg() == nil {
 		return false
 	}

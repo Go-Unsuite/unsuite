@@ -122,19 +122,10 @@ func execute(args []string) error {
 		fmt.Fprintln(os.Stderr, "Using default assert=testify")
 	}
 	if o.Command == "analyze" {
-		dir, err := os.Getwd()
-		if err != nil {
-			return fmt.Errorf("analyze: working directory: %w", err)
-		}
-		packages, skipped, err := load.Packages(context.Background(), dir, f.Args())
+		_, _, result, skipped, err := analyzeDir(context.Background(), "analyze", f.Args(), o.Trust)
 		if err != nil {
 			return err
 		}
-		report, err := model.Discover(packages, dir)
-		if err != nil {
-			return err
-		}
-		result := analysis.AnalyzeWithOptions(report, analysis.Options{Trust: o.Trust, Dir: dir, Context: context.Background()})
 		result.Skipped = skipped
 		if o.JSON {
 			err = json.NewEncoder(os.Stdout).Encode(result)
@@ -301,4 +292,22 @@ func terminal() bool {
 		return false
 	}
 	return stdoutTerminal()
+}
+
+// analyzeDir loads, discovers and analyzes patterns in the working directory,
+// the first stages both commands share.
+func analyzeDir(ctx context.Context, command string, patterns, trust []string) (string, *model.Report, *analysis.Report, []load.Skipped, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", nil, nil, nil, fmt.Errorf("%s: working directory: %w", command, err)
+	}
+	packages, skipped, err := load.Packages(ctx, dir, patterns)
+	if err != nil {
+		return "", nil, nil, nil, err
+	}
+	discovered, err := model.Discover(packages, dir)
+	if err != nil {
+		return "", nil, nil, nil, err
+	}
+	return dir, discovered, analysis.AnalyzeWithOptions(discovered, analysis.Options{Trust: trust, Dir: dir, Context: ctx}), skipped, nil
 }

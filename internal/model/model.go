@@ -7,7 +7,9 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -192,13 +194,13 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 						continue
 					}
 					base := ""
-					if !directSuite(named) {
+					if !DirectSuite(named) {
 						// A derived suite embeds, by value, exactly one base suite
 						// of its own package.
 						bases := 0
 						for i := 0; i < st.NumFields(); i++ {
 							f := st.Field(i)
-							if b, ok := f.Type().(*types.Named); ok && f.Embedded() && directSuite(b) {
+							if b, ok := f.Type().(*types.Named); ok && f.Embedded() && DirectSuite(b) {
 								bases++
 								if b.Obj().Pkg() == obj.Pkg() {
 									base = b.Obj().Name()
@@ -226,13 +228,13 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 			}
 			sig := obj.Type().(*types.Signature)
 			if sig.Recv() != nil {
-				suite := suites[underlyingNamed(sig.Recv().Type())]
+				suite := suites[NamedOf(sig.Recv().Type())]
 				if suite == nil {
 					continue
 				}
 				m := describeMethod(p, f, sig.Recv(), pos)
-				switch f.Name.Name {
-				case "SetupSuite", "TearDownSuite", "SetupTest", "TearDownTest", "BeforeTest", "AfterTest", "SetupSubTest", "TearDownSubTest":
+				switch {
+				case IsHook(f.Name.Name):
 					suite.Hooks = append(suite.Hooks, m)
 				default:
 					if strings.HasPrefix(m.Name, "Test") {
@@ -258,8 +260,8 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 					return true
 				}
 				fn, ok := p.TypesInfo.Uses[sel.Sel].(*types.Func)
-				if ok && fn.Pkg() != nil && fn.Pkg().Path() == "github.com/stretchr/testify/suite" && fn.Name() == "Run" {
-					if named := underlyingNamed(p.TypesInfo.TypeOf(call.Args[1])); named != nil {
+				if ok && fn.Pkg() != nil && fn.Pkg().Path() == SuitePath && fn.Name() == "Run" {
+					if named := NamedOf(p.TypesInfo.TypeOf(call.Args[1])); named != nil {
 						started[suiteTypeKey(named)] = true
 					}
 				}
@@ -304,20 +306,20 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 		if a.Name != b.Name {
 			return a.Name < b.Name
 		}
-		return positionLess(a.Position, b.Position)
+		return a.Position.Less(b.Position)
 	})
 	sortTests(report.Tests)
 	return report, nil
 }
 
-// directSuite reports a struct type that embeds suite.Suite itself.
-func directSuite(n *types.Named) bool {
+// DirectSuite reports a struct type that embeds suite.Suite itself.
+func DirectSuite(n *types.Named) bool {
 	st, ok := n.Underlying().(*types.Struct)
 	if !ok {
 		return false
 	}
 	for i := 0; i < st.NumFields(); i++ {
-		if f := st.Field(i); f.Embedded() && namedType(f.Type(), "github.com/stretchr/testify/suite", "Suite") {
+		if f := st.Field(i); f.Embedded() && IsNamed(f.Type(), SuitePath, "Suite") {
 			return true
 		}
 	}
@@ -328,22 +330,25 @@ func suiteTypeKey(n *types.Named) string {
 	return n.Obj().Pkg().Path() + "." + n.Obj().Name()
 }
 
-func underlyingNamed(t types.Type) *types.Named {
+// NamedOf returns the named type t or *t, through aliases, or nil.
+func NamedOf(t types.Type) *types.Named {
+	t = types.Unalias(t)
 	if p, ok := t.(*types.Pointer); ok {
-		t = p.Elem()
+		t = types.Unalias(p.Elem())
 	}
-	n, _ := types.Unalias(t).(*types.Named)
+	n, _ := t.(*types.Named)
 	return n
 }
 
-func namedType(t types.Type, path, name string) bool {
-	n := underlyingNamed(t)
+// IsNamed reports whether t or *t is the named type path.name.
+func IsNamed(t types.Type, path, name string) bool {
+	n := NamedOf(t)
 	return n != nil && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == path && n.Obj().Name() == name
 }
 
 func testingPointer(t types.Type) bool {
 	p, ok := t.(*types.Pointer)
-	return ok && namedType(p.Elem(), "testing", "T")
+	return ok && IsNamed(p.Elem(), "testing", "T")
 }
 
 func testName(name string) bool {
@@ -356,15 +361,31 @@ func testName(name string) bool {
 	return true
 }
 
-func positionLess(a, b Position) bool {
-	if a.File != b.File {
-		return a.File < b.File
+// Less orders positions by file, line, then column.
+func (p Position) Less(q Position) bool {
+	if p.File != q.File {
+		return p.File < q.File
 	}
-	if a.Line != b.Line {
-		return a.Line < b.Line
+	if p.Line != q.Line {
+		return p.Line < q.Line
 	}
-	return a.Column < b.Column
+	return p.Column < q.Column
 }
+
+// Import paths of the testify packages the stages recognize.
+const (
+	AssertPath  = "github.com/stretchr/testify/assert"
+	RequirePath = "github.com/stretchr/testify/require"
+	SuitePath   = "github.com/stretchr/testify/suite"
+	MockPath    = "github.com/stretchr/testify/mock"
+)
+
+// Hooks lists testify's lifecycle methods in fixture registration order:
+// setup before teardown, so t.Cleanup runs teardowns in reverse.
+var Hooks = []string{"SetupSuite", "SetupTest", "BeforeTest", "TearDownSuite", "TearDownTest", "AfterTest", "SetupSubTest", "TearDownSubTest"}
+
+// IsHook reports a testify lifecycle method name.
+func IsHook(name string) bool { return slices.Contains(Hooks, name) }
 
 func sortTests(tests []Test) {
 	sort.Slice(tests, func(i, j int) bool {
@@ -375,7 +396,7 @@ func sortTests(tests []Test) {
 		if a.Name != b.Name {
 			return a.Name < b.Name
 		}
-		return positionLess(a.Position, b.Position)
+		return a.Position.Less(b.Position)
 	})
 }
 
@@ -418,7 +439,7 @@ func subtests(p *load.Package, body *ast.BlockStmt, pos func(token.Pos) Position
 		if result[i].Name != result[j].Name {
 			return result[i].Name < result[j].Name
 		}
-		return positionLess(result[i].Position, result[j].Position)
+		return result[i].Position.Less(result[j].Position)
 	})
 	return result
 }
@@ -537,7 +558,7 @@ func describeMethod(p *load.Package, f *ast.FuncDecl, receiver *types.Var, pos f
 			return true
 		}
 		sig := fn.Type().(*types.Signature)
-		if sig.Recv() != nil && underlyingNamed(sig.Recv().Type()) == underlyingNamed(receiver.Type()) {
+		if sig.Recv() != nil && NamedOf(sig.Recv().Type()) == NamedOf(receiver.Type()) {
 			calls[fn.Name()] = true
 		}
 		return true
@@ -546,10 +567,8 @@ func describeMethod(p *load.Package, f *ast.FuncDecl, receiver *types.Var, pos f
 }
 
 func sortedNames(set map[string]bool) []string {
-	var names []string
-	for name := range set {
-		names = append(names, name)
+	if len(set) == 0 {
+		return nil // keeps "null" in JSON for no names
 	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(set))
 }

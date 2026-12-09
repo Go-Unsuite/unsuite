@@ -588,7 +588,7 @@ func TestMigrateBaseSuiteBecomesSharedFixture(t *testing.T) {
 		want := map[string]string{
 			"UserSuite":  "SetupTest replaces BaseSuite.SetupTest without calling it as its first statement",
 			"BaseSuite":  "UserSuite, which embeds it, stays unchanged",
-			"OrderSuite": "its base suite BaseSuite stays unchanged",
+			"OrderSuite": "Its base suite BaseSuite stays unchanged",
 		}
 		for _, d := range report.Diagnostics {
 			found := false
