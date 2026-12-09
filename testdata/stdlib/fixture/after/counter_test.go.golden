@@ -118,3 +118,14 @@ func TestCounter_Nested(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestCounter_Closure(t *testing.T) {
+	t.Parallel()
+	f := newCounterFixture(t)
+	run := func() {
+		if 1 != 1 {
+			f.t.Errorf("1 = 1, want 1")
+		}
+	}
+	run()
+}

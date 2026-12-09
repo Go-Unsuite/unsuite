@@ -98,3 +98,10 @@ func TestCounter_Nested(t *testing.T) {
 		return nil
 	}())
 }
+
+func TestCounter_Closure(t *testing.T) {
+	t.Parallel()
+	f := newCounterFixture(t)
+	run := func() { f.Equal(1, 1) }
+	run()
+}

@@ -352,12 +352,12 @@ func (r *rewriter) collect(f *file) {
 		if is != nil {
 			_, negated := is.Cond.(*ast.UnaryExpr)
 			f.ifs[is] = ifEdit{check: c, negated: negated}
-			r.markCallee(call)
+			r.markCallee(call, a)
 			continue
 		}
 		es := statements[call]
 		f.edits[es] = c.statement()
-		r.markCallee(call)
+		r.markCallee(call, a)
 	}
 }
 
@@ -385,9 +385,13 @@ func (r *rewriter) position(f *file, pos token.Pos) model.Position {
 	return model.Position{File: f.name, Line: p.Line, Column: p.Column}
 }
 
-func (r *rewriter) markCallee(call *ast.CallExpr) {
+func (r *rewriter) markCallee(call *ast.CallExpr, a *assertion) {
 	var walk func(e ast.Expr)
 	walk = func(e ast.Expr) {
+		// A check that reports through f.t still uses f.
+		if id, ok := e.(*ast.Ident); ok && a.t == id.Name+".t" {
+			return
+		}
 		r.rewritten[e] = true
 		switch e := e.(type) {
 		case *ast.SelectorExpr:
