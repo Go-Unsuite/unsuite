@@ -124,10 +124,24 @@ Paste [agents.md](agents.md) into the target repository's `AGENTS.md`. The loop 
 | `flags go before patterns` | Put every flag before the package patterns. |
 | `--dry-run and --write cannot be used together` | Drop one of them. The default is a preview. |
 | `--style=functions is not implemented yet` | Stay on `fixture`, or set `style: fixture` in `.unsuite.yaml`. No files were written. |
-| `this module builds with go1.x, but unsuite was built with go1.y` | Rebuild unsuite with the module's toolchain or a newer one. |
+| `this module builds with go1.x, but unsuite was built with go1.y` | Rebuild unsuite with the module's toolchain or a newer one. See below. |
 | `skipped package` on stderr | That package does not type-check. Other packages were still processed. Fix the load error or narrow the pattern. |
 | Exit 1 and a suite in `diagnostics` | Read `reasons`. A `report` rule wants a source edit. `collision` means a generated name is already taken. `base` means a suite that embeds this one, or that this one embeds, stayed unchanged. |
 | Exit 1 and an empty diff | Analysis found a blocker, or every suite was unchanged. The status is asking you to read the report. |
 | `verification` with `already_failing: false` | The rewritten package fails `go vet` or `go test`. It was not written. The output is in the report. |
 | `flaky` with a seed | The package was written. Those tests are sequential. Replay with the seed before forcing `t.Parallel()`. |
 | `assertions` entries | The suite rewrite happened. Those testify calls are still testify, on purpose. |
+
+### Toolchain mismatch
+
+unsuite has to be built with a Go at least as new as the module it reads. The binary type-checks that module with the standard library it was compiled with.
+
+With `GOTOOLCHAIN=local` and a `go.mod` that says `go 1.99`, `unsuite analyze` printed this and exited 2:
+
+```text
+load packages: err: exit status 1: stderr: go: go.mod requires go >= 1.99 (running go 1.26.1; GOTOOLCHAIN=local)
+```
+
+`1.99` was written into that `go.mod` to force the failure. The same wrapper appears for any version the `go` command rejects.
+
+Separately, unsuite compares `go env GOVERSION` with the Go that compiled the binary. When the selected toolchain is newer, loading stops before any rewrite. The error names both versions and tells you to rebuild, for example `GOTOOLCHAIN=go1.27 go install github.com/mchau/unsuite/cmd/unsuite@latest`. Use the version the error names. That second message is the text the tool formats. It was not captured from a run with two toolchains.

@@ -166,7 +166,7 @@ What changed:
 
 - `suite.Run` is gone. The test is `TestRewards_GrantsReward`.
 - `SetupTest` is the body of `newRewardsFixture`. `TearDownTest` is `t.Cleanup`, so it runs after the test even when the test fails.
-- `s.Equal` is still `assert`. Pass `--assert=stdlib` when you also want plain `if` checks. See [examples.md](examples.md).
+- `s.Equal` is still `assert`. Pass `--assert=stdlib` when you also want plain `if` checks. See [examples/stdlib-assertions.md](examples/stdlib-assertions.md).
 - `s.T().Log` became `t.Log` because this method is the test. Inside a helper it would be `f.t.Log`.
 - `t.Parallel()` is first, before the fixture is built.
 
@@ -188,6 +188,6 @@ go test -race -shuffle=on ./rewards
 
 Next:
 
-- [examples.md](examples.md) for setup that runs once, embedded base suites, subtests, and assertions.
+- [examples/README.md](examples/README.md) for setup that runs once, embedded base suites, subtests, and assertions.
 - [how-to.md](how-to.md) for a module that does not convert cleanly.
 - [explanation.md](explanation.md) for why the fixture is copied, and why some tests stay sequential.

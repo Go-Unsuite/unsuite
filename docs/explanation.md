@@ -25,13 +25,20 @@ plan        A deterministic JSON plan: convert, or leave unchanged, and why.
 rewrite     In memory. Comments stay on the lines they described.
    |
    v
+assert      Optional, with --assert=stdlib. Only files this run already changed.
+   |
+   v
 verify      Optional. go vet and go test -race -shuffle=on, via -overlay.
    |        The working tree is still the original files.
    v
 write       Only with --write, and only packages that passed verify.
 ```
 
-Each stage reads the previous stage's value and does not reach back to edit it. The plan is the contract between "what is safe" and "what the file will look like". You can read it with `migrate --json` without writing anything. The schema is [plan-schema.md](plan-schema.md).
+Each stage reads the previous stage's value and does not reach back to edit it. The plan is the contract between "what is safe" and "what the file will look like". You can read it with `migrate --json` without writing anything. The schema is [plan-schema.md](plan-schema.md). The analysis document is [rules/schema.md](rules/schema.md).
+
+`analyze` stops after the analyze stage. On that command, `--json` and `--trust` are the flags that change the report. The other flags are parsed and then ignored. `migrate` continues through the rest of the pipeline.
+
+`"schema": 1` is the current value on both JSON documents. The same inputs produce the same document: suites, findings, plan entries, and diffs are ordered. Positions are `file:line:column`, relative to the working directory, with forward slashes. `migrate --json` records the settings that were actually used, including defaults (`assert` is `testify`, `style` is `fixture`, `count` is `1`, `dry-run` is true until `--write`). An empty `assertions` list is `[]`, with or without `--verify`. `skipped` is omitted when no package was skipped. A real document is in [examples/json.md](examples/json.md).
 
 ## Why a fixture, and not a pile of functions
 
@@ -49,7 +56,9 @@ A setup that runs once should not re-open a database for every test, and it cann
 
 unsuite runs that body once, behind `sync.Once`, on a fixture stored in a package variable. Each test copies the struct, then swaps in its own `t` and its own assertions, then runs `SetupTest` on the copy. Number and string fields, and structs stored by value, are a snapshot. Pointers, slices, maps, and channels still share the value setup created. `TearDownSuite` runs from `TestMain` on the stored fixture, after `m.Run` returns, which is why it may only touch those shared fields. There is no `*testing.T` left to fail.
 
-This is also why `t.TempDir` inside `SetupSuite` is rejected for the once-per-package form. The directory would be removed when the first test finished, while other tests still held the path. The plan then falls back to running setup inside every constructor and says so in `suite_setup_per_test`.
+The once-per-package form is the one used when `SetupSuite` only uses `T()` to log, fail, or skip, and `TearDownSuite` only touches suite fields. It is refused when `SetupSuite` calls `t.TempDir`, `t.Cleanup`, `t.Context`, or passes `t` into something that outlives the first test. A `t.TempDir` directory would be removed when the first test finished, while other tests still held the path. Both hooks then run inside every constructor and `t.Cleanup`. The plan field `suite_setup_per_test` says why. The session run recorded `SetupSuite uses s.T() for something that would end with the first test`. Both forms are in [examples/setup-suite.md](examples/setup-suite.md).
+
+`TearDownSuite` also falls back to per-test cleanup when it calls assertions or helpers, when the package already has `TestMain`, or when another suite in the directory already took `TestMain`.
 
 A package has one `TestMain`. Two suites that both need it cannot both have it. The suite whose position sorts first gets `TestMain`. The other falls back to per-test setup.
 
@@ -61,12 +70,31 @@ P007 is the case analysis cannot finish. The callee is in a package outside the 
 
 That will mark more tests sequential than a person who knows the code would. The alternative is a `t.Parallel()` on a test that mutates a global inside a client library. `--verify` is the backstop for the other direction: a race the rules cannot see, usually through an interface, a shared file, or a port. A test that fails only when parallel is recorded under `flaky`, rewritten without `t.Parallel()`, and the package is tested again. The shuffle seed is in the report so you can replay it.
 
+## How t.Parallel() is decided
+
+Analysis sets `can_run_in_parallel` on each suite test and each ordinary test. The plan sets `parallel` on a test only when analysis allows it and no `report`, `error`, or `blocks-parallel` finding applies to it.
+
+A `blocks-parallel` finding (P001, P002, P006, P010, P011, P012, P013, and the enabled flakylint checks) keeps that test sequential. The suite can still convert. P006 is the order case: one test reads a field another test writes, so the reader stays sequential and the other tests can still be parallel. [examples/unchanged.md](examples/unchanged.md) shows P001 and P013. [examples/verify.md](examples/verify.md) shows P006.
+
+A `report` finding (P004, P009, R001 through R004, R006) sets `convertible` to false. The suite stays a suite. [examples/unchanged.md](examples/unchanged.md) shows P004 and R001.
+
+A `warning` informs. P007 is a warning that still keeps the test sequential. testifylint warnings do not change conversion or `t.Parallel()`.
+
+Ordinary tests are left byte for byte unless you pass `--parallelize`. With that flag, a safe test gets `t.Parallel()` as its first statement, and a safe direct `t.Run` gets it too. A subtest stays sequential when the callback is not a function literal with a named `*testing.T`, the file is older than Go 1.22, the parent has a `defer`, the callback uses the parent's `t`, the callback writes a variable it shares with the parent, or it coordinates through a channel or a `sync` value. Nested `t.Run` calls are not parallelized. The parent's `parallel` flag in text output can still be true when a child is not. The plan's `subtests[].reason` is the rule that fired. [examples/parallelize.md](examples/parallelize.md) and [examples/ordinary-subtests.md](examples/ordinary-subtests.md) run this.
+
+`--verify` can take `t.Parallel()` back off. A test that fails only once it is parallel is rewritten without `t.Parallel()`, and the package is tested again. The shuffle seed is in the report. A package that still fails `go vet` or `go test` is not written.
+
 ## What the rewrite will not invent
 
+- Code that is not part of the suite. In the ledger example, `openDB` and the `db` type stayed in `store_test.go`. The suite moved to `ledger_test.go`. See [examples/setup-suite.md](examples/setup-suite.md).
+- A suite with a `report` finding, a naming collision, or a rewrite the tool rejects. The base and every suite that embeds it stay together when one of them cannot convert. Reason code `base` is that case. A collision is in [examples/names.md](examples/names.md).
 - A hook testify does not actually call. `P009` reports a near-miss name (`Setupsuite`, `SetUpTest`) because testify skips it silently. The suite stays unchanged until you rename the method.
 - An entry point that does work besides `suite.Run`. That work would vanish with the entry point. `R006` asks you to move it into a hook first.
 - A second copy of a base suite's setup. If the base can convert, every derived fixture embeds one shared fixture type. If one of them cannot convert, none of them do.
 - `t.Parallel()` on a subtest that would change behavior: a parent `defer`, a write to a variable the parent also sees, the parent's `t`, a channel or a `sync` value shared with the parent, a Go version before 1.22, or a callback that is not a function literal with a named `*testing.T`.
+- Ordinary tests, unless you pass `--parallelize`.
+- Assertions with no exact standard-library form, under `--assert=stdlib`. See [examples/stdlib-assertions.md](examples/stdlib-assertions.md).
+- A package `--verify` rejects. The original files stay.
 
 Comments are kept by rewriting the decorated syntax tree (`github.com/dave/dst`) rather than printing a fresh file from types. A comment that sat on `TearDownTest` still sits on the `t.Cleanup` that replaced it.
 

@@ -6,7 +6,11 @@
 unsuite <analyze|migrate> [flags] [packages]
 ```
 
-Package patterns use the `go test` syntax and default to `./...`. Flags go before patterns. A pattern that starts with `-` is an error: `flags go before patterns`.
+Package patterns use the `go test` syntax and default to `./...`. Flags go before patterns. A pattern that starts with `-` is an error: `flags go before patterns`. `unsuite migrate . --json` exits 2:
+
+```text
+flags go before patterns: "--json"
+```
 
 ```sh
 unsuite analyze --json ./pkg/...
@@ -55,22 +59,34 @@ A file the rewrite emptied down to its package clause is a change with `deleted:
 
 ## Flags
 
-Flags before the blank row are accepted by both commands. On `analyze`, only `--json` and `--trust` change the report. The others are parsed and checked, then ignored.
+`unsuite --help` prints the usage line and exits 0:
 
-| Flag | Default | Effect |
-| --- | --- | --- |
-| `--json` | false | Print the versioned JSON document instead of text |
-| `--trust` | none | Repeatable. Exact import path whose calls (and the packages those calls reach) do not raise P007. Does not hide P001 or P002 |
-| `--verify` | false | `migrate` only, in effect. Run `go vet` and `go test -race -shuffle=on -count=<n>` through an overlay before writing |
-| `--count` | `1` | Integer `>= 1`. Passed to `go test -count` when verifying |
-| `--suite` | empty | `migrate` only, in effect. Regular expression. Suites whose names do not match are dropped from the plan and stay as they are |
-| `--parallelize` | false | `migrate` only, in effect. Also add `t.Parallel()` to eligible ordinary tests and their direct subtests |
-| `--assert` | `testify` | `testify` or `stdlib`. `stdlib` rewrites assertions in files the run changes |
-| `--dry-run` | true | `migrate` only. Preview. This is the default |
-| `--write` | false | `migrate` only. Write files. Cannot be combined with `--dry-run` |
-| `--style` | `fixture` | `migrate` only. `fixture` is the only implemented style. `functions` fails with no files changed when the run would have written some |
+```text
+Usage: unsuite <analyze|migrate> [settings] [packages]
+```
 
-`--help` on the command itself prints this usage plus the flag list. `unsuite --help` prints the usage line and exits 0.
+`unsuite analyze --help` and `unsuite migrate --help` print that line and the flag list on stderr, then exit 0. The help text uses one dash. The double-dash form in the examples is the same flag. `analyze --help` does not list `--dry-run`, `--write`, or `--style`. Those exist only on `migrate`.
+
+Every flag below is accepted by both commands. On `analyze`, only `--json` and `--trust` change the report. The others are parsed and checked, then ignored. The examples were run on the cart suite in [examples/setup-test.md](examples/setup-test.md) unless the cell says otherwise.
+
+| Flag | Default | What it does | Example |
+| --- | --- | --- | --- |
+| `--json` | false | Print the versioned JSON document instead of text | `unsuite analyze --json .` prints the document in [examples/json.md](examples/json.md). Exit 0 |
+| `--trust` | none | Repeatable. Exact import path whose calls, and the packages those calls reach, do not raise P007. Does not hide P001 or P002. A parent path does not match a child path | On a test that calls `example.com/catalog/client`, `unsuite analyze ./shop` reports P007 and `parallel=false`. `unsuite analyze --trust=example.com/catalog/client ./shop` drops that finding and reports `parallel=true`. Exit 0 both times |
+| `--verify` | false | `migrate` only, in effect. Run `go vet` and `go test -race -shuffle=on -count=<n>` through an overlay before writing | `unsuite migrate --write --verify .` on the cart suite exits 0 and prints `wrote 1 file` on stderr. A package that fails is in [examples/verify.md](examples/verify.md) |
+| `--count` | `1` | Whole number 1 or more. Passed to `go test -count` when `--verify` runs. Help does not print a default | `unsuite migrate --json --count=2 .` records `"count": 2` in `settings`. `--count=0` and `--count=nope` exit 2. The first stderr line is `invalid value "0" for flag -count: count must be a whole number 1 or more` (or `"nope"`), then the usage text |
+| `--suite` | empty | `migrate` only, in effect. Regular expression. Suites whose names do not match are dropped from the plan and stay as they are | `unsuite migrate --suite='^Cart' .` printed the same diff as `unsuite migrate .` and exited 0. `unsuite migrate --suite='^Other' .` printed nothing and exited 0. A pattern of `(` exits 2. The stderr line is below this table |
+| `--parallelize` | false | `migrate` only, in effect. Add `t.Parallel()` to safe ordinary tests and their direct subtests. Suite methods follow their own rules with or without this flag. The help text is `add t.Parallel() to safe ordinary tests and their subtests` | `unsuite migrate .` on the discount tests printed nothing and exited 1. `unsuite migrate --parallelize .` added `t.Parallel()`. See [examples/parallelize.md](examples/parallelize.md) |
+| `--assert` | `testify` | `testify` or `stdlib`. `stdlib` rewrites assertions in files the run changes | `unsuite migrate --assert=stdlib .` on the price suite rewrote `Equal` and kept `ElementsMatch` and `Nil`. Stderr names both kept calls. Exit 1. See [examples/stdlib-assertions.md](examples/stdlib-assertions.md) |
+| `--dry-run` | true | `migrate` only. Preview. This is the default. Cannot be combined with `--write` | `unsuite migrate --dry-run .` on the cart suite printed the diff and exited 0. `unsuite migrate --dry-run --write .` exits 2: `--dry-run and --write cannot be used together` |
+| `--write` | false | `migrate` only. Write files. Passing it turns dry-run off | `unsuite migrate --write --verify .` writes after verification. Stderr on the cart suite: `wrote 1 file` |
+| `--style` | `fixture` | `migrate` only. `fixture` is the only implemented style. `functions` fails with no files changed when the run would have written some | `unsuite migrate --style=functions .` on the cart suite exits 2: `migrate: --style=functions is not implemented yet; no files were changed` |
+
+`unsuite migrate --suite='(' .` exits 2. Stderr:
+
+```text
+suite pattern "(": error parsing regexp: missing closing ): `(`
+```
 
 ## Config file
 
@@ -83,7 +99,9 @@ style: fixture  # fixture or functions
 
 Those are the only keys. A duplicate key, an unknown key, or a value other than the two listed for that key is an error and nothing is written. A flag on the command line wins over the file. An inline comment starts at ` #`. Surrounding quotes are removed.
 
-When stdout is a terminal, `assert` was not passed, and the file does not set it, unsuite prints `Using default assert=testify` to stderr. `UNSUITE_TERMINAL=1` forces that notice. `UNSUITE_TERMINAL=0` suppresses it.
+`.unsuite.yaml` with `assert: maybe` exits 2: `.unsuite.yaml: assert "maybe": expected testify or stdlib`. A duplicate key exits 2: `.unsuite.yaml: duplicate setting "assert"`. An unknown key exits 2: `.unsuite.yaml: unrecognized setting "unknown"`. `style: functions` in the file produces the same "not implemented" error as the flag, when the run would have written files.
+
+When stdout is a terminal, `assert` was not passed, and the file does not set it, unsuite prints `Using default assert=testify` to stderr. `UNSUITE_TERMINAL=1` forces that notice. `UNSUITE_TERMINAL=0` suppresses it. The cart run with `UNSUITE_TERMINAL=1` printed the notice and the diff, and exited 0.
 
 ## Exit status
 
@@ -157,3 +175,5 @@ The command is the supported interface. The stage packages under `internal/` can
 | `github.com/mchau/unsuite/cmd/unsuite` | The command `main` |
 
 JSON documents from `analyze` and `migrate` are the stable output. A breaking change increments `schema`.
+
+An empty `assertions` list is `[]`, with or without `--verify`. `skipped` is omitted when no package was skipped. A dry-run `migrate --json` on the cart suite and a `migrate --json --verify` on the same suite both printed `"assertions": []`.
