@@ -1,100 +1,80 @@
 # unsuite
 
-unsuite is an open-source Go command-line tool that rewrites testify suite tests into plain Go tests. Each test gets its own fixture, and the tool adds t.Parallel() only where analysis finds nothing unsafe. The analyze command reports each suite's convertibility and each test's parallel-safety blockers, including flakylint and testifylint checks. The migrate command shows a dry-run diff or writes the changes. It can also parallelize ordinary tests and convert assertions to the standard library. Output is text or stable JSON so agents can drive it.
+unsuite rewrites [testify](https://github.com/stretchr/testify) suite tests into plain Go tests. testify runs every suite method on one shared struct, so those tests cannot use `t.Parallel()`. unsuite gives each test its own fixture, keeps the setup and helpers you wrote, and adds `t.Parallel()` only where the safety rules allow it.
 
-## Run
+`analyze` reports which suites can convert and which tests must stay sequential, including checks from flakylint and testifylint. `migrate` prints a diff, or writes it. It can also parallelize ordinary tests and turn assertions into `if` checks. Output is text or stable JSON.
 
-```sh
-go run ./cmd/unsuite analyze ./...
-```
-
-## Test
+## Install
 
 ```sh
-go test ./...
+go install github.com/mchau/unsuite/cmd/unsuite@latest
 ```
 
-## Analysis and go vet
+The `go` command must be at least as new as the language version of the module you point it at. This repository builds with Go 1.26.
 
-Analyze includes the upstream flakylint and testifylint analyzers. Findings use
-`tool/check` rule ids and link to the source tool. All enabled flakylint checks
-(eventuallyeffect, exitfatal, hardport, httptestclose, maporder, parallelglobal,
-and sleepassert) have `blocks-parallel` severity and cause exit status 1.
-Testifylint checks, including expected-actual, are warnings and do not change
-parallel or conversion eligibility.
+## Quick start
 
-P012 detects shared package-variable writes even before a test calls
-`t.Parallel()`, including writes through helpers. A matching upstream
-parallelglobal finding at the same position is reported once as P012.
-P013 detects files a test creates, changes or removes through a relative
-path, constant or held in an initialized package variable, which parallel tests in the package share.
-P003 and P005 remain retired.
-
-The exported `analyzer.Analyzer` is a standard Go analysis pass for all active
-own rules: P001, P002, P004, and P006 through P013. It can be used by
-golangci-lint integrations. The separate unsuitevet program runs it under vet:
+Flags go before package patterns. The default pattern is `./...`. Nothing is written unless you pass `--write`.
 
 ```sh
-go build -o /tmp/unsuitevet ./cmd/unsuite-vet
-go vet -vettool=/tmp/unsuitevet ./...
+unsuite analyze ./...
+unsuite migrate ./...
+unsuite migrate --write --verify ./...
 ```
 
-Imported-helper diagnostics use a valid caller location in the analysis pass
-and retain the helper's source location in the diagnostic message.
+`--verify` runs `go vet` and `go test -race -shuffle=on` on an overlay first. Packages that fail are left unchanged.
 
-## Migrate
+A suite like this:
 
-`unsuite migrate [packages]` converts eligible testify suites (default `./...`).
-It prints a unified diff by default; `--write` applies it. `--json` reports the
-settings, rewrite plan, unchanged suites with reasons, and per-file diffs.
-`--suite=<regex>` limits which suites convert, and `--parallelize` also adds
-`t.Parallel()` to eligible ordinary tests and their direct table subtests
-(see `docs/plan-schema.md` for when a subtest qualifies). Exit status is 1
-when a suite stays
-unchanged or analysis finds blockers.
+```go
+type RewardsSuite struct {
+	suite.Suite
+	svc *service
+}
 
-testify's assert, require, suite, and mock packages are trusted by default, so calls
-into them (and the packages they call) do not raise P007.
-`--style=functions` is not implemented yet; a run that would change code with
-it fails without writing.
+func (s *RewardsSuite) SetupTest() { s.svc = &service{} }
 
-`--assert=stdlib` (or `assert: stdlib` in `.unsuite.yaml`) also rewrites the
-testify assertions in every test file the run changes into plain checks, such
-as `if n != 3 { t.Errorf("n = %v, want 3", n) }`, with `t.Fatalf` for
-`require`. Types pick the comparison testify actually makes: `!=` for basic
-values, `bytes.Equal` for `[]byte`, `reflect.DeepEqual` otherwise. A generated
-fixture whose assertions are all rewritten loses its embedded `Assertions` and
-`Require()`. Assertions without an exact equivalent (`ElementsMatch`,
-`JSONEq`, `Eventually`, `Nil` on an interface, an assertion whose result is
-used, and others) stay testify and are listed under `assertions` in the JSON
-output, with the reason, at their position in the rewritten file; the exit
-status is then 1. The spec's fixture assertion methods backed by the standard
-library were not built: inline checks report the failing line directly.
+func (s *RewardsSuite) TestGrantsReward() {
+	reward, err := s.svc.Grant()
+	s.NoError(err)
+	s.Equal(7, reward)
+}
 
-`SetupSuite` runs once per package through `sync.Once`, and `TearDownSuite`
-moves to a generated `TestMain`, when their bodies allow it; otherwise both run
-per test and the plan's `suite_setup_per_test` says why (see
-`docs/plan-schema.md`).
+func TestRewards(t *testing.T) { suite.Run(t, new(RewardsSuite)) }
+```
 
-Each suite moves to its own file, named after the suite; a source file left
-with only its package clause is removed. `s.Run(name, func() {...})` becomes
-`t.Run` with the fixture pointed at the subtest's `t`, and a test that calls
-`s.SetupTest()` itself keeps `SetupTest` as a fixture method.
-`SetupSubTest` and `TearDownSubTest` become fixture methods that each converted
-`s.Run` calls, in testify's order. A base suite that several suites embed
-(`type UserSuite struct{ BaseSuite }`) becomes a shared `baseFixture` with
-`newBaseFixture(t)`, which each derived fixture embeds, so its setup and
-helpers stay written once (see `docs/rules/R001.md`). Mocks from
-`testify/mock` stay in place (see `docs/rules/R005.md`).
+becomes `TestRewards_GrantsReward`, with `t.Parallel()` and a `rewardsFixture` built inside the test. The full file, and the cases that do not convert, are in [docs/tutorial.md](docs/tutorial.md).
 
-`--verify` checks each changed package with `go vet` and
-`go test -race -shuffle=on -count=<--count>` before anything is written, using
-`-overlay` so the working tree is untouched. When a test fails only after
-this run made it parallel, it is made sequential again, the package is
-verified once more, and the test is listed under `flaky` with the failing
-`-test.shuffle` seed. Packages that still fail are left unchanged and listed
-under `verification`, with the go command output and whether the original
-package fails too.
+## Documentation
 
-Agents: see [docs/agents.md](docs/agents.md) for a snippet to paste into your
-repository's `AGENTS.md`. Contributors: see [AGENTS.md](AGENTS.md).
+| Doc | What it is for |
+| --- | --- |
+| [Tutorial](docs/tutorial.md) | One suite, from `suite.Run` to a fixture, in four steps |
+| [Examples](docs/examples.md) | Setup once, embedded base suites, subtests, stdlib assertions, names |
+| [How-to](docs/how-to.md) | Analyze, migrate with `--verify`, trust a package, run under `go vet` |
+| [CLI reference](docs/cli.md) | Flags, `.unsuite.yaml`, exit status, rules, JSON fields |
+| [Why it works this way](docs/explanation.md) | The pipeline, the fixture copy, and what the rewrite refuses to invent |
+| [Plan schema](docs/plan-schema.md) | The JSON `migrate` builds before it edits |
+| [Analysis schema](docs/rules/schema.md) | The JSON `analyze --json` prints |
+| [Agent snippet](docs/agents.md) | A section to paste into a repository's `AGENTS.md` |
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `unsuite analyze [packages]` | Print suites, tests, and findings. Does not edit files |
+| `unsuite migrate [packages]` | Print a unified diff. Does not edit files |
+| `unsuite migrate --write --verify [packages]` | Write packages that pass `go vet` and `go test -race` |
+| `unsuite migrate --parallelize` | Also add `t.Parallel()` to safe ordinary tests |
+| `unsuite migrate --assert=stdlib` | Also rewrite testify assertions that have an exact Go form |
+| `go test ./...` | Run this repository's tests |
+
+Exit status is 0 when the report is clean, 1 when it asks you to look (a blocker, an unchanged suite, a skipped package, a flaky test, or an assertion left as testify), and 2 when the command itself failed. A `report` finding does not by itself fail `analyze`. It does stop conversion, so `migrate` exits 1. Details are in [docs/cli.md](docs/cli.md).
+
+## Contributing
+
+[AGENTS.md](AGENTS.md) is the contributor guide: the pipeline, how to add a rule, and how the tests are laid out.
+
+## License
+
+There is no license file in this repository yet. Until one is added, the usual copyright terms apply and reuse is not granted.

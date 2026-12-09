@@ -1,6 +1,7 @@
 # AGENTS.md snippet for repositories using unsuite
 
-Paste the section below into your repository's `AGENTS.md`.
+Paste the section below into your repository's `AGENTS.md`. The human-facing
+walkthrough is [tutorial.md](tutorial.md), and the flag list is [cli.md](cli.md).
 
 ---
 
