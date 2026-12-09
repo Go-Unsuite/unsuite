@@ -73,7 +73,7 @@ func execute(args []string) error {
 	})
 	f.Func("trust", "trusted package (repeatable)", func(value string) error { o.Trust = append(o.Trust, value); return nil })
 	f.StringVar(&o.Suite, "suite", "", "suite pattern")
-	f.BoolVar(&o.Parallelize, "parallelize", false, "parallelize suites")
+	f.BoolVar(&o.Parallelize, "parallelize", false, "add t.Parallel() to safe ordinary tests and their subtests")
 	f.StringVar(&o.Assert, "assert", o.Assert, "testify or stdlib")
 	if o.Command == "migrate" {
 		f.BoolVar(&o.DryRun, "dry-run", true, "preview migration")

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/mchau/unsuite/internal/stdlib"
@@ -53,8 +55,16 @@ func TestGoldens(t *testing.T) {
 					t.Errorf("a second pass changed %s:\n%s", key, again[key])
 				}
 			}
-			if len(second) != len(findings) {
-				t.Errorf("second pass findings = %+v, want the first pass's %d", second, len(findings))
+			if !reflect.DeepEqual(second, findings) {
+				t.Errorf("second pass findings = %+v, want the first pass's %+v", second, findings)
+			}
+			// Each position points at the kept call in the written file.
+			for _, f := range findings {
+				lines := strings.Split(string(got[f.Position.File]), "\n")
+				method := f.Assertion[strings.LastIndex(f.Assertion, ".")+1:]
+				if f.Position.Line < 1 || f.Position.Line > len(lines) || !strings.Contains(lines[f.Position.Line-1], method) {
+					t.Errorf("finding %s at line %d, which in the written file is not that call", f.Assertion, f.Position.Line)
+				}
 			}
 			report, err := json.MarshalIndent(findings, "", "  ")
 			if err != nil {

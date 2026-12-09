@@ -170,7 +170,7 @@ func migrate(o options, patterns []string) error {
 			}
 		}
 		changes = kept
-		var left []stdlib.Finding
+		left := []stdlib.Finding{}
 		for _, a := range assertions {
 			if !failed[path.Dir(a.Position.File)] {
 				left = append(left, a)

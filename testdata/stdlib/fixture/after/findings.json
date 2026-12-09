@@ -1,11 +1,11 @@
 [
   {
-    "position": "testdata/stdlib/fixture/before/counter_test.go:70:2",
+    "position": "testdata/stdlib/fixture/before/counter_test.go:80:2",
     "assertion": "assert.ElementsMatch",
     "reason": "no standard library form gives the same result; rewrite it by hand or keep testify"
   },
   {
-    "position": "testdata/stdlib/fixture/before/counter_test.go:88:3",
+    "position": "testdata/stdlib/fixture/before/counter_test.go:104:3",
     "assertion": "require.Positive",
     "reason": "it runs in a goroutine, where t.Fatalf is a go vet error (FailNow must run on the test goroutine)"
   }

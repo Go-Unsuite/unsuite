@@ -41,6 +41,17 @@ type Finding struct {
 // with nil for a deleted file; changed names the files to rewrite. Apply
 // returns a new map and never mutates files.
 func Apply(ctx context.Context, dir string, files map[string][]byte, changed []string) (map[string][]byte, []Finding, error) {
+	out, findings, err := rewriteOnce(ctx, dir, files, changed)
+	if err != nil || len(findings) == 0 {
+		return out, findings, err
+	}
+	// Rewritten checks above a kept assertion shift its line. Rewriting the
+	// output again changes nothing and reports positions in the written files.
+	_, findings, err = rewriteOnce(ctx, dir, out, changed)
+	return out, findings, err
+}
+
+func rewriteOnce(ctx context.Context, dir string, files map[string][]byte, changed []string) (map[string][]byte, []Finding, error) {
 	out := make(map[string][]byte, len(files))
 	for name, data := range files {
 		out[name] = data
