@@ -287,12 +287,10 @@ func failingTests(output string) map[string]bool {
 	return names
 }
 
-// sequentialize turns off t.Parallel() in the plan for the named tests in the
-// package directory, including their subtests, and returns the tests it
-// changed in sorted order. None means the failure was not caused by
-// parallelism this run added.
 // sequentialize turns off t.Parallel() for the named tests in pkg, or for
-// every test there when names is nil, and returns the tests it changed.
+// every test there when names is nil, including their subtests. It returns
+// the tests it changed, in sorted order. An empty result means the failure
+// was not caused by parallelism this run added.
 func sequentialize(planned *plan.Report, pkg string, names map[string]bool) []string {
 	all := names == nil
 	changed := []string{}

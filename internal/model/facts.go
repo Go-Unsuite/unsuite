@@ -464,7 +464,18 @@ func databaseType(t types.Type) bool {
 		return false
 	}
 	path, name := n.Obj().Pkg().Path(), n.Obj().Name()
-	return path == "database/sql" && name == "DB" || name == "Pool" && (path == "github.com/jackc/pgx/v5/pgxpool" || path == "github.com/jackc/pgx/v4/pgxpool" || path == "github.com/jackc/pgx/pgxpool")
+	if path == "database/sql" && name == "DB" {
+		return true
+	}
+	if name != "Pool" {
+		return false
+	}
+	switch path {
+	case "github.com/jackc/pgx/v5/pgxpool", "github.com/jackc/pgx/v4/pgxpool", "github.com/jackc/pgx/pgxpool":
+		return true
+	default:
+		return false
+	}
 }
 
 func databaseWrite(name string) bool {

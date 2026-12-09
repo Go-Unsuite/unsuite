@@ -1145,6 +1145,15 @@ func helperCall(n names) dst.Stmt {
 	return &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(selector(dst.NewIdent(n.f), "t"), "Helper")}}
 }
 
+// testingExpr is the *testing.T a moved method should use: the test's own
+// parameter when the method is a test, otherwise the fixture's t field.
+func testingExpr(n names, test bool) dst.Expr {
+	if test {
+		return dst.NewIdent(n.t)
+	}
+	return selector(dst.NewIdent(n.f), "t")
+}
+
 // names are the generated fixture variable and *testing.T parameter for one
 // suite: f and t, unless a moved method already uses that name for something
 // else.
@@ -1355,11 +1364,7 @@ func rewriteBody(m movedMethod, test bool, testingName string, n names) {
 					// the same suite pointed at the subtest's t, so the fixture is
 					// kept and only its t is swapped for the subtest.
 					if lit := subtestCall(call, sel); lit != nil {
-						var current dst.Expr = selector(dst.NewIdent(n.f), "t")
-						if test {
-							current = dst.NewIdent(n.t)
-						}
-						call.Fun = selector(current, "Run")
+						call.Fun = selector(testingExpr(n, test), "Run")
 						lit.Type.Params = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.t)}, Type: &dst.StarExpr{X: qualified(testingName, "T")}}}}
 						// Same order as testify: point at the subtest's t, run
 						// SetupSubTest, and defer TearDownSubTest.
@@ -1383,10 +1388,7 @@ func rewriteBody(m movedMethod, test bool, testingName string, n names) {
 			}
 			if sel, ok := call.Fun.(*dst.SelectorExpr); ok && sel.Sel.Name == "T" {
 				if id, ok := sel.X.(*dst.Ident); ok && refs[id] && len(call.Args) == 0 {
-					var replacement dst.Expr = selector(dst.NewIdent(n.f), "t")
-					if test {
-						replacement = dst.NewIdent(n.t)
-					}
+					replacement := testingExpr(n, test)
 					*replacement.Decorations() = *call.Decorations()
 					cur.Replace(replacement)
 					return false
@@ -1395,11 +1397,7 @@ func rewriteBody(m movedMethod, test bool, testingName string, n names) {
 		}
 		if sel, ok := cur.Node().(*dst.SelectorExpr); ok && sel.Sel.Name == "T" {
 			if id, ok := sel.X.(*dst.Ident); ok && refs[id] {
-				var value dst.Expr = selector(dst.NewIdent(n.f), "t")
-				if test {
-					value = dst.NewIdent(n.t)
-				}
-				cur.Replace(&dst.FuncLit{Type: &dst.FuncType{Params: &dst.FieldList{}, Results: &dst.FieldList{List: []*dst.Field{{Type: &dst.StarExpr{X: qualified(testingName, "T")}}}}}, Body: &dst.BlockStmt{List: []dst.Stmt{&dst.ReturnStmt{Results: []dst.Expr{value}}}}})
+				cur.Replace(&dst.FuncLit{Type: &dst.FuncType{Params: &dst.FieldList{}, Results: &dst.FieldList{List: []*dst.Field{{Type: &dst.StarExpr{X: qualified(testingName, "T")}}}}}, Body: &dst.BlockStmt{List: []dst.Stmt{&dst.ReturnStmt{Results: []dst.Expr{testingExpr(n, test)}}}}})
 				return false
 			}
 		}

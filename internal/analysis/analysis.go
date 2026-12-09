@@ -165,25 +165,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 				if obj.Name() == "Chdir" {
 					id, fix = "P002", "Pass an explicit directory parameter instead of changing the process working directory."
 				} else if obj.Name() != "Clearenv" && len(reached.Expression.Args) > 0 {
-					// Constants include named and concatenated environment variable names.
-					for _, p := range discovered.Packages {
-						if value := p.TypesInfo.Types[reached.Expression.Args[0]].Value; value != nil && value.Kind() == constant.String {
-							argument = strconv.Quote(constant.StringVal(value))
-							break
-						}
-					}
-					if argument == "" {
-						if lit, ok := reached.Expression.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-							argument = lit.Value
-						}
-					}
-					if argument == "" {
-						if ident, ok := reached.Expression.Args[0].(*ast.Ident); ok {
-							argument = ident.Name
-						} else {
-							argument = "<dynamic>"
-						}
-					}
+					argument = argumentText(discovered, reached.Expression.Args[0])
 				}
 				add(id, "blocks-parallel", suite, test, reached.Position, "calls "+name+"("+argument+")"+route, fix)
 			}
@@ -414,24 +396,19 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 		}
 		for _, fn := range p.Functions {
 			recv := receiver(fn.Object)
-			for _, s := range r.Suites {
-				if s.Package == p.Path && s.Name == recv {
-					if isTestMethod(fn.Name) {
-						check(fn, recv, fn.Name)
-						checkCalls(fn, recv, fn.Name)
-						checkSubtests(fn.Subtests, recv, fn.Name)
-						base := ""
-						for _, b := range r.Suites {
-							if b.Package == p.Path && b.Name == recv {
-								base = b.Base
-							}
-						}
-						for _, h := range p.Functions {
-							// A base suite's hooks run around this test too.
-							if (receiver(h.Object) == recv || (base != "" && receiver(h.Object) == base)) && model.IsHook(h.Name) {
-								check(h, recv, fn.Name)
-								checkCalls(h, recv, fn.Name)
-							}
+			if isTestMethod(fn.Name) {
+				for _, s := range r.Suites {
+					if s.Package != p.Path || s.Name != recv {
+						continue
+					}
+					check(fn, recv, fn.Name)
+					checkCalls(fn, recv, fn.Name)
+					checkSubtests(fn.Subtests, recv, fn.Name)
+					for _, h := range p.Functions {
+						// A base suite's hooks run around this test too.
+						if (receiver(h.Object) == recv || (s.Base != "" && receiver(h.Object) == s.Base)) && model.IsHook(h.Name) {
+							check(h, recv, fn.Name)
+							checkCalls(h, recv, fn.Name)
 						}
 					}
 				}
@@ -752,6 +729,24 @@ func baseProblem(suites []Suite, pkg, base string) string {
 }
 
 func isTestMethod(name string) bool { return len(name) >= 4 && name[:4] == "Test" }
+
+// argumentText is how a call argument is shown in a finding: a constant
+// string (including a named or concatenated one), a string literal, an
+// identifier, or "<dynamic>" when the value is computed.
+func argumentText(discovered *model.Report, expr ast.Expr) string {
+	for _, p := range discovered.Packages {
+		if value := p.TypesInfo.Types[expr].Value; value != nil && value.Kind() == constant.String {
+			return strconv.Quote(constant.StringVal(value))
+		}
+	}
+	if lit, ok := expr.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+		return lit.Value
+	}
+	if ident, ok := expr.(*ast.Ident); ok {
+		return ident.Name
+	}
+	return "<dynamic>"
+}
 func processCall(f *types.Func) bool {
 	if f.Pkg() == nil {
 		return false

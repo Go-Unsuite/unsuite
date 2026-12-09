@@ -453,9 +453,13 @@ func pairBases(files []File) {
 				}
 				switch {
 				case s.Action == Unchanged:
-					changed = keep(base, s.Name+", which embeds it, stays unchanged.") || changed
+					if keep(base, s.Name+", which embeds it, stays unchanged.") {
+						changed = true
+					}
 				case base.Action == Unchanged:
-					changed = keep(s, "Its base suite "+s.Base+" stays unchanged.") || changed
+					if keep(s, "Its base suite "+s.Base+" stays unchanged.") {
+						changed = true
+					}
 				}
 			}
 		}
