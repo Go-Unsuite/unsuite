@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>unsuite: testify suites as parallel Go tests</title>
+  <meta name="description" content="unsuite rewrites testify suite tests into plain Go tests. Each test gets its own fixture. t.Parallel is added only where the safety rules allow it.">
+  <link rel="canonical" href="https://unsuite.dev/">
+  <meta property="og:title" content="unsuite">
+  <meta property="og:description" content="Each test gets its own fixture. t.Parallel is added only where the safety rules allow it.">
+  <meta property="og:url" content="https://unsuite.dev/">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#121410">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="top">
+    <div class="wrap">
+      <a class="brand" href="/">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="3" y="5" width="11" height="22" fill="none" stroke="currentColor" stroke-width="2"/>
+          <rect class="logo-fill" x="18" y="5" width="11" height="22"/>
+        </svg>
+        unsuite
+      </a>
+      <nav aria-label="Sections">
+        <a href="/#convert">Convert</a>
+        <a href="/#commands">Commands</a>
+        <a href="/#limits">Limits</a>
+        <a href="https://github.com/mchau/unsuite">GitHub</a>
+      </nav>
+    </div>
+  </header>
+  <main id="content">
+    <div class="wrap">
+      <div class="hero">
+        <div class="hero-copy">
+          <h1>Each test gets its own fixture.</h1>
+          <p class="lede">testify runs every suite method on one shared struct, so those tests cannot use <code>t.Parallel</code>. unsuite rewrites them into plain Go tests, keeps the setup and helpers you wrote, and adds <code>t.Parallel</code> only where the safety rules allow it.</p>
+          <p class="note">Nothing is written unless you pass <code>--write</code>.</p>
+        </div>
+        <div class="hero-install">
+          <p class="kicker" id="install-label">Install</p>
+          <pre class="install" tabindex="0" aria-labelledby="install-label"><code>go install <wbr>github.com/mchau/unsuite/cmd/unsuite@latest</code></pre>
+          <p class="note">The <code>go</code> command must be at least as new as the language version of the module you point it at. This repository builds with Go 1.26.</p>
+        </div>
+      </div>
+
+      <section id="convert">
+        <h2>A suite, rewritten</h2>
+        <p class="prose">This is the rewards package from the repository, as <code>migrate --write</code> leaves it. Without <code>--write</code>, migrate prints a diff and leaves the tree alone. Comments stay on the lines they described. The <a href="#suite-run">suite entry point</a> becomes <a href="#parallel-test">TestRewards_GrantsReward</a>. The walkthrough of this file is the <a href="https://github.com/mchau/unsuite/blob/main/docs/tutorial.md">tutorial</a>.</p>
+        <div class="compare">
+          <figure class="listing">
+            <figcaption>
+              <span>Before</span>
+              <a href="https://github.com/mchau/unsuite/blob/main/testdata/rewrite/rewards/before/rewards_test.go">testdata/rewrite/rewards/before/rewards_test.go</a>
+            </figcaption>
+            <pre tabindex="0" aria-label="Rewards suite before migrate"><code>
+<span class="line"><span class="kw">package</span> rewards</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">import</span> (</span>
+<span class="line">	<span class="st">&quot;github.com/stretchr/testify/suite&quot;</span></span>
+<span class="line">	<span class="st">&quot;testing&quot;</span></span>
+<span class="line">)</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">type</span> database <span class="kw">struct</span>{}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">func</span> (*database) Close() error { <span class="kw">return</span> nil }</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">type</span> service <span class="kw">struct</span>{}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">func</span> (*service) Grant() (int, error) { <span class="kw">return</span> 7, nil }</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="cm">// RewardsSuite exercises rewards.</span></span>
+<span class="line"><span class="kw">type</span> RewardsSuite <span class="kw">struct</span> {</span>
+<span class="line mark">	suite.Suite</span>
+<span class="line">	db  *database <span class="cm">// per-test connection</span></span>
+<span class="line">	svc *service</span>
+<span class="line">}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="cm">// SetupTest opens the resources.</span></span>
+<span class="line"><span class="kw">func</span> (s *RewardsSuite) SetupTest() {</span>
+<span class="line">	<span class="cm">// Create a fresh connection.</span></span>
+<span class="line">	s.db = &amp;database{}</span>
+<span class="line">	s.svc = &amp;service{}</span>
+<span class="line">}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="cm">// TearDownTest closes the resources.</span></span>
+<span class="line"><span class="kw">func</span> (s *RewardsSuite) TearDownTest() {</span>
+<span class="line">	s.NoError(s.db.Close()) <span class="cm">// close the connection</span></span>
+<span class="line">}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="cm">// AssertValidReward checks the reward.</span></span>
+<span class="line"><span class="kw">func</span> (s *RewardsSuite) AssertValidReward(reward int) {</span>
+<span class="line">	s.Equal(7, reward) <span class="cm">// reward value</span></span>
+<span class="line">}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="cm">// TestGrantsReward grants a reward.</span></span>
+<span class="line"><span class="kw">func</span> (s *RewardsSuite) TestGrantsReward() {</span>
+<span class="line">	<span class="cm">// Grant once.</span></span>
+<span class="line">	reward, err := s.svc.Grant()</span>
+<span class="line">	s.NoError(err)</span>
+<span class="line">	s.Require().NotZero(reward)</span>
+<span class="line">	s.AssertValidReward(reward)</span>
+<span class="line">	s.T().Log(<span class="st">&quot;granted&quot;</span>)</span>
+<span class="line">}</span>
+<span class="line">&nbsp;</span>
+<span class="line mark" id="suite-run"><span class="kw">func</span> TestRewards(t *testing.T) { suite.Run(t, new(RewardsSuite)) }</span>
+</code></pre>
+          </figure>
+          <figure class="listing after">
+            <figcaption>
+              <span>After</span>
+              <a href="https://github.com/mchau/unsuite/blob/main/testdata/rewrite/rewards/after/rewards_test.go">testdata/rewrite/rewards/after/rewards_test.go</a>
+            </figcaption>
+            <pre tabindex="0" aria-label="Rewards suite after migrate"><code>
+<span class="line"><span class="kw">package</span> rewards</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">import</span> (</span>
+<span class="line">	<span class="st">&quot;testing&quot;</span></span>
+<span class="line">&nbsp;</span>
+<span class="line">	<span class="st">&quot;github.com/stretchr/testify/assert&quot;</span></span>
+<span class="line">	<span class="st">&quot;github.com/stretchr/testify/require&quot;</span></span>
+<span class="line">)</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">type</span> database <span class="kw">struct</span>{}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">func</span> (*database) Close() error { <span class="kw">return</span> nil }</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">type</span> service <span class="kw">struct</span>{}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">func</span> (*service) Grant() (int, error) { <span class="kw">return</span> 7, nil }</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="cm">// rewardsFixture exercises rewards.</span></span>
+<span class="line"><span class="kw">type</span> rewardsFixture <span class="kw">struct</span> {</span>
+<span class="line">	*assert.Assertions</span>
+<span class="line">	t   *testing.T</span>
+<span class="line">	db  *database <span class="cm">// per-test connection</span></span>
+<span class="line">	svc *service</span>
+<span class="line">}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="cm">// SetupTest opens the resources.</span></span>
+<span class="line"><span class="kw">func</span> newRewardsFixture(t *testing.T) *rewardsFixture {</span>
+<span class="line">	t.Helper()</span>
+<span class="line">	f := &amp;rewardsFixture{Assertions: assert.New(t), t: t}</span>
+<span class="line">	<span class="cm">// Create a fresh connection.</span></span>
+<span class="line">	f.db = &amp;database{}</span>
+<span class="line">	f.svc = &amp;service{}</span>
+<span class="line">	<span class="cm">// TearDownTest closes the resources.</span></span>
+<span class="line mark">	t.Cleanup(<span class="kw">func</span>() {</span>
+<span class="line">		f.NoError(f.db.Close()) <span class="cm">// close the connection</span></span>
+<span class="line">	})</span>
+<span class="line">	<span class="kw">return</span> f</span>
+<span class="line">}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="kw">func</span> (f *rewardsFixture) Require() *require.Assertions {</span>
+<span class="line">	<span class="kw">return</span> require.New(f.t)</span>
+<span class="line">}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="cm">// AssertValidReward checks the reward.</span></span>
+<span class="line"><span class="kw">func</span> (f *rewardsFixture) AssertValidReward(reward int) {</span>
+<span class="line">	f.t.Helper()</span>
+<span class="line">	f.Equal(7, reward) <span class="cm">// reward value</span></span>
+<span class="line">}</span>
+<span class="line">&nbsp;</span>
+<span class="line"><span class="cm">// TestGrantsReward grants a reward.</span></span>
+<span class="line"><span class="kw">func</span> TestRewards_GrantsReward(t *testing.T) {</span>
+<span class="line mark" id="parallel-test">	t.Parallel()</span>
+<span class="line">	f := newRewardsFixture(t)</span>
+<span class="line">	<span class="cm">// Grant once.</span></span>
+<span class="line">	reward, err := f.svc.Grant()</span>
+<span class="line">	f.NoError(err)</span>
+<span class="line">	f.Require().NotZero(reward)</span>
+<span class="line">	f.AssertValidReward(reward)</span>
+<span class="line">	t.Log(<span class="st">&quot;granted&quot;</span>)</span>
+<span class="line">}</span>
+</code></pre>
+          </figure>
+        </div>
+      </section>
+
+      <section id="commands">
+        <h2>Three commands</h2>
+        <p class="prose">Flags go before package patterns. The default pattern is <code>./...</code>.</p>
+        <dl class="commands">
+          <div>
+            <dt>unsuite analyze ./...</dt>
+            <dd>Print suites, tests, and findings, including flakylint and testifylint. Does not edit files.</dd>
+          </div>
+          <div>
+            <dt>unsuite migrate ./...</dt>
+            <dd>Print a unified diff. Does not edit files.</dd>
+          </div>
+          <div>
+            <dt>unsuite migrate --write --verify ./...</dt>
+            <dd>Write the files after <code>go vet</code> and <code>go test -race -shuffle=on</code> pass on an overlay. A package that fails is not written. A test that fails only in parallel is written without <code>t.Parallel</code>, and the command exits 1.</dd>
+          </div>
+        </dl>
+        <p class="prose"><code>migrate --parallelize</code> also adds <code>t.Parallel</code> to ordinary tests and their direct subtests, when the rules allow it. <code>migrate --assert=stdlib</code> rewrites testify assertions that have an exact Go form.</p>
+      </section>
+
+      <section id="limits">
+        <h2>Limits</h2>
+        <ul class="limits">
+          <li>Changing the process environment or the working directory keeps the test sequential.</li>
+          <li>Writing a package variable keeps the test sequential.</li>
+          <li>A test that reads a field another test wrote stays sequential. The suite still converts.</li>
+          <li>A call into a package outside the ones you named stays sequential, unless that package is the standard library or testify's assert, require, suite, or mock. <code>--trust</code> takes an exact import path.</li>
+          <li>A mock built in <code>SetupSuite</code> is shared, so those tests stay sequential. testify/mock stays in the converted code.</li>
+          <li>A misspelled hook, or an entry point that does work besides <code>suite.Run</code>, leaves the suite unchanged.</li>
+          <li>A base suite converts only together with every suite that embeds it.</li>
+        </ul>
+        <p class="prose">analyze still exits 0 when a report finding is the only issue. migrate exits 1, because that suite is left unchanged. Exit 2 means the command itself failed.</p>
+        <p class="prose">The manual is the <a href="https://github.com/mchau/unsuite/blob/main/docs/tutorial.md">tutorial</a>, the <a href="https://github.com/mchau/unsuite/blob/main/docs/examples/README.md">examples</a>, the <a href="https://github.com/mchau/unsuite/blob/main/docs/how-to.md">how-to</a>, the <a href="https://github.com/mchau/unsuite/blob/main/docs/cli.md">CLI reference</a>, and the <a href="https://github.com/mchau/unsuite/blob/main/docs/explanation.md">explanation</a>.</p>
+      </section>
+    </div>
+  </main>
+  <footer class="foot">
+    <div class="wrap">
+      <p><a href="https://github.com/mchau/unsuite">github.com/mchau/unsuite</a></p>
+      <p>There is no license file in this repository yet. Until one is added, the usual copyright terms apply and reuse is not granted.</p>
+    </div>
+  </footer>
+</body>
+</html>
