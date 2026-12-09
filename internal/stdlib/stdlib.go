@@ -486,7 +486,7 @@ func (r *rewriter) classify(f *file, call *ast.CallExpr) *assertion {
 			}
 		case base != nil && embedsSuite(r.info.TypeOf(base)):
 			return nil // a suite left unchanged keeps its testify calls
-		case base == nil || !hasTField(r.info.TypeOf(base)):
+		case base == nil || !hasTField(r.info.TypeOf(base), r.p.Types):
 			a.reason = "its receiver is not a generated fixture holding t, so the t to report to is unknown"
 		default:
 			a.t = r.fixtureT(f, base, call)
@@ -613,7 +613,7 @@ func (r *rewriter) fixtures(files []*file) fixtureCleanup {
 			}
 			st, ok := spec.Type.(*ast.StructType)
 			obj, _ := r.info.Defs[spec.Name].(*types.TypeName)
-			if !ok || obj == nil || !hasTField(obj.Type()) {
+			if !ok || obj == nil || !hasTField(obj.Type(), r.p.Types) {
 				return true
 			}
 			index := 0
@@ -674,12 +674,22 @@ func (r *rewriter) fixtures(files []*file) fixtureCleanup {
 		return fd != nil && fd.Pos() <= pos && pos < fd.End()
 	}
 	for sel, s := range r.info.Selections {
-		fx := owner(s.Recv())
-		if fx == nil || r.rewritten[sel] {
+		if r.rewritten[sel] {
 			continue
 		}
-		if s.Index()[0] == fx.index && !within(fx.withT, sel.Pos()) {
-			fx.usedAs = true
+		// Follow the embedding path, so f.Equal on a derived fixture counts
+		// as a use of its base fixture's assertions.
+		t := s.Recv()
+		for _, index := range s.Index() {
+			fx := owner(t)
+			if fx != nil && index == fx.index && !within(fx.withT, sel.Pos()) {
+				fx.usedAs = true
+			}
+			st := structOf(t)
+			if st == nil || index >= st.NumFields() {
+				break
+			}
+			t = st.Field(index).Type()
 		}
 	}
 	// Uses of the Require method outside rewritten statements.
@@ -926,18 +936,15 @@ func structOf(t types.Type) *types.Struct {
 	return s
 }
 
-// hasTField reports a generated fixture: a struct with a t *testing.T field.
-func hasTField(t types.Type) bool {
-	s := structOf(t)
-	if s == nil {
+// hasTField reports a generated fixture: a struct with a t *testing.T field,
+// its own or promoted from an embedded base fixture.
+func hasTField(t types.Type, pkg *types.Package) bool {
+	if structOf(t) == nil {
 		return false
 	}
-	for i := range s.NumFields() {
-		if f := s.Field(i); f.Name() == "t" && isNamedPointer(f.Type(), "testing", "T") {
-			return true
-		}
-	}
-	return false
+	obj, _, _ := types.LookupFieldOrMethod(t, true, pkg, "t")
+	f, ok := obj.(*types.Var)
+	return ok && f.IsField() && isNamedPointer(f.Type(), "testing", "T")
 }
 
 func embedsSuite(t types.Type) bool {

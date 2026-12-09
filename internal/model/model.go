@@ -56,11 +56,15 @@ type Finding struct {
 	RuleURL      string   `json:"rule_url"`
 }
 
-// Suite describes a type directly embedding testify's suite.Suite.
+// Suite describes a type directly embedding testify's suite.Suite, or a
+// derived suite embedding one such base suite declared in its package.
 type Suite struct {
-	Name        string   `json:"name"`
-	Package     string   `json:"package"`
-	Position    Position `json:"position"`
+	Name     string   `json:"name"`
+	Package  string   `json:"package"`
+	Position Position `json:"position"`
+	// Base names the embedded base suite of a derived suite; empty for a
+	// suite that embeds suite.Suite directly.
+	Base        string   `json:"base,omitempty"`
 	EntryPoints []Test   `json:"entry_points"`
 	Fields      []Field  `json:"fields"`
 	Hooks       []Method `json:"hooks"`
@@ -187,17 +191,25 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 					if !ok {
 						continue
 					}
-					direct := false
-					for i := 0; i < st.NumFields(); i++ {
-						f := st.Field(i)
-						if f.Embedded() && namedType(f.Type(), "github.com/stretchr/testify/suite", "Suite") {
-							direct = true
+					base := ""
+					if !directSuite(named) {
+						// A derived suite embeds, by value, exactly one base suite
+						// of its own package.
+						bases := 0
+						for i := 0; i < st.NumFields(); i++ {
+							f := st.Field(i)
+							if b, ok := f.Type().(*types.Named); ok && f.Embedded() && directSuite(b) {
+								bases++
+								if b.Obj().Pkg() == obj.Pkg() {
+									base = b.Obj().Name()
+								}
+							}
+						}
+						if bases != 1 || base == "" {
+							continue
 						}
 					}
-					if !direct {
-						continue
-					}
-					suite := &Suite{Name: t.Name.Name, Package: p.PkgPath, Position: pos(t.Pos())}
+					suite := &Suite{Name: t.Name.Name, Package: p.PkgPath, Position: pos(t.Pos()), Base: base}
 					for i := 0; i < st.NumFields(); i++ {
 						f := st.Field(i)
 						suite.Fields = append(suite.Fields, Field{Name: f.Name(), Type: types.TypeString(f.Type(), func(p *types.Package) string { return p.Name() }), Position: pos(f.Pos())})
@@ -296,6 +308,20 @@ func Discover(packages []*load.Package, dir string) (*Report, error) {
 	})
 	sortTests(report.Tests)
 	return report, nil
+}
+
+// directSuite reports a struct type that embeds suite.Suite itself.
+func directSuite(n *types.Named) bool {
+	st, ok := n.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		if f := st.Field(i); f.Embedded() && namedType(f.Type(), "github.com/stretchr/testify/suite", "Suite") {
+			return true
+		}
+	}
+	return false
 }
 
 func suiteTypeKey(n *types.Named) string {

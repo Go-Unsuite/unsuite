@@ -513,6 +513,99 @@ func TestMigrateSuiteRunSetupTestCallsAndNameClashes(t *testing.T) {
 	}
 }
 
+func TestMigrateBaseSuiteBecomesSharedFixture(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	var sources []string
+	for _, name := range []string{"base_test.go", "user_test.go", "order_test.go"} {
+		sources = append(sources, "../../testdata/migrate/basesuite/"+name)
+	}
+	t.Run("converted", func(t *testing.T) {
+		t.Parallel()
+		dir := migrationRepository(t, sources...)
+		r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify", "--parallelize")
+		requireCode(t, r, 0)
+		for _, name := range []string{"base_test.go", "user_test.go", "order_test.go"} {
+			got, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := os.ReadFile(filepath.Join("../../testdata/migrate/basesuite/after", name+".golden"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != string(want) {
+				t.Errorf("%s differs from golden:\n%s", name, got)
+			}
+		}
+	})
+	t.Run("stdlib", func(t *testing.T) {
+		t.Parallel()
+		dir := migrationRepository(t, sources...)
+		r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify", "--parallelize", "--assert=stdlib")
+		requireCode(t, r, 1) // FileExists has no standard library form
+		if !strings.Contains(r.stderr, "kept assert.FileExists (order_test.go:") {
+			t.Errorf("FileExists must be kept and reported: %s", r.stderr)
+		}
+		user, err := os.ReadFile(filepath.Join(dir, "user_test.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(user), "f.NoError") || !strings.Contains(string(user), "t.Errorf(\"err: %v\", err)") {
+			t.Errorf("derived fixture assertions must report through the base fixture's t:\n%s", user)
+		}
+	})
+	t.Run("together or not at all", func(t *testing.T) {
+		t.Parallel()
+		dir := migrationRepository(t, sources...)
+		// Without the explicit call, testify would skip the base SetupTest for
+		// UserSuite, which the shared constructor cannot express.
+		user := filepath.Join(dir, "user_test.go")
+		data, err := os.ReadFile(user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(user, []byte(strings.Replace(string(data), "\ts.BaseSuite.SetupTest()\n", "", 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshot(t, dir)
+		r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--json")
+		requireCode(t, r, 1)
+		if after := snapshot(t, dir); !reflect.DeepEqual(before, after) {
+			t.Error("no suite may change when one of them cannot convert")
+		}
+		var report struct {
+			Diagnostics []struct {
+				Suite   string `json:"suite"`
+				Reasons []struct {
+					Message string `json:"message"`
+				} `json:"reasons"`
+			} `json:"diagnostics"`
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &report); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{
+			"UserSuite":  "SetupTest replaces BaseSuite.SetupTest without calling it as its first statement",
+			"BaseSuite":  "UserSuite, which embeds it, stays unchanged",
+			"OrderSuite": "its base suite BaseSuite stays unchanged",
+		}
+		for _, d := range report.Diagnostics {
+			found := false
+			for _, reason := range d.Reasons {
+				found = found || strings.Contains(reason.Message, want[d.Suite])
+			}
+			if !found {
+				t.Errorf("%s reasons = %+v, want %q", d.Suite, d.Reasons, want[d.Suite])
+			}
+			delete(want, d.Suite)
+		}
+		if len(want) > 0 {
+			t.Errorf("missing diagnostics for %v", want)
+		}
+	})
+}
+
 func TestMigrateSuiteSetupFallsBackPerTestWithReasons(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)

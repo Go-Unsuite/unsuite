@@ -27,7 +27,11 @@ A conversion has:
   left with only its package clause is removed (migrate reports it with
   `"deleted": true` and a diff to `/dev/null`).
 - `fixture`: `type`, `constructor`, carried-over `fields`, and `shared` when
-  SetupSuite runs once. The embedded testify `suite.Suite` is excluded.
+  SetupSuite runs once. The embedded testify `suite.Suite` is excluded. A
+  derived suite's fixture has `base` (`suite`, `type`, `constructor`): the
+  fixture its embedded base suite becomes, which it embeds instead of the base.
+  The derived suite's entry also has `base` naming the base suite. A base converts
+  only when every suite embedding it does.
   RewardsSuite and rewardsSuite both produce `rewardsFixture`,
   `newRewardsFixture`, and `rewardsShared`.
 - `hooks`: objects with the original `method` and `target`, in SetupSuite,

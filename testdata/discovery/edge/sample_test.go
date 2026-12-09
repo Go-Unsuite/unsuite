@@ -7,7 +7,7 @@ import (
 
 type FirstSuite struct{ suite.Suite }
 type SecondSuite struct{ suite.Suite }
-type IndirectSuite struct{ FirstSuite }
+type IndirectSuite struct{ *FirstSuite }
 
 func (s *FirstSuite) TestWorks()  {}
 func (s *SecondSuite) TestWorks() {}

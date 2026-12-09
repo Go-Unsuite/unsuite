@@ -81,7 +81,10 @@ with only its package clause is removed. `s.Run(name, func() {...})` becomes
 `t.Run` with the fixture pointed at the subtest's `t`, and a test that calls
 `s.SetupTest()` itself keeps `SetupTest` as a fixture method.
 `SetupSubTest` and `TearDownSubTest` become fixture methods that each converted
-`s.Run` calls, in testify's order. Mocks from
+`s.Run` calls, in testify's order. A base suite that several suites embed
+(`type UserSuite struct{ BaseSuite }`) becomes a shared `baseFixture` with
+`newBaseFixture(t)`, which each derived fixture embeds, so its setup and
+helpers stay written once (see `docs/rules/R001.md`). Mocks from
 `testify/mock` stay in place (see `docs/rules/R005.md`).
 
 `--verify` checks each changed package with `go vet` and

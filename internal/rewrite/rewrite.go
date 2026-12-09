@@ -95,25 +95,47 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 		files[name] = f
 		return f, nil
 	}
+	// A base suite converts together with every suite embedding it, after
+	// them: their fixtures stop naming it, and their s.Run calls decide
+	// whether its fixture needs withT.
+	key := func(file, name string) string { return path.Dir(file) + ":" + name }
+	converting, derived := map[string]bool{}, map[string][]plan.Suite{}
 	for _, fp := range planned.Files {
-		if !localGoPath(fp.Path) {
-			return nil, fmt.Errorf("invalid Go file path %q", fp.Path)
+		for _, s := range fp.Suites {
+			converting[key(fp.Path, s.Name)] = s.Action == plan.Convert
+			if s.Base != "" {
+				derived[key(fp.Path, s.Base)] = append(derived[key(fp.Path, s.Base)], s)
+			}
 		}
-		for _, suite := range fp.Suites {
-			if suite.Action == plan.Unchanged {
-				result.Diagnostics = append(result.Diagnostics, Diagnostic{fp.Package, suite.Name, suite.Position, append([]plan.Reason{}, suite.Reasons...)})
-				continue
+	}
+	withT := map[string]bool{}
+	type pendingBase struct {
+		fp    plan.File
+		suite plan.Suite
+	}
+	var bases []pendingBase
+	convert := func(fp plan.File, suite plan.Suite) error {
+		blame := func(err error) error {
+			return &SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position, Err: err}
+		}
+		if suite.Base != "" && !converting[key(fp.Path, suite.Base)] {
+			return blame(fmt.Errorf("its base suite %s stays unchanged", suite.Base))
+		}
+		for _, d := range derived[key(fp.Path, suite.Name)] {
+			if d.Action != plan.Convert {
+				return blame(fmt.Errorf("%s, which embeds it, stays unchanged", d.Name))
 			}
-			if suite.Action != plan.Convert || suite.Conversion == nil {
-				return nil, fmt.Errorf("suite %s: missing conversion", suite.Name)
-			}
+		}
+		if suite.Action != plan.Convert || suite.Conversion == nil {
+			return fmt.Errorf("suite %s: missing conversion", suite.Name)
+		}
 			c := suite.Conversion
 			if !localGoPath(c.NewFile) {
-				return nil, fmt.Errorf("suite %s: invalid Go file path %q", suite.Name, c.NewFile)
+				return fmt.Errorf("suite %s: invalid Go file path %q", suite.Name, c.NewFile)
 			}
 			for _, name := range append([]string{c.Fixture.Type, c.Fixture.Constructor}, testNames(c)...) {
 				if !token.IsIdentifier(name) || name == "_" {
-					return nil, fmt.Errorf("suite %s: invalid generated identifier %q", suite.Name, name)
+					return fmt.Errorf("suite %s: invalid generated identifier %q", suite.Name, name)
 				}
 			}
 			// Parse sibling sources as well so unplanned methods cannot escape the
@@ -127,15 +149,33 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 			sort.Strings(siblings)
 			for _, name := range siblings {
 				if _, err := get(name); err != nil {
-					return nil, err
+					return err
 				}
 			}
 			origin, err := get(fp.Path)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			if err := convertSuite(files, get, origin, fp.Path, suite, SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position}); err != nil {
-				return nil, &SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position, Err: err}
+			if err := convertSuite(files, get, origin, fp.Path, suite, SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position}, withT); err != nil {
+				return blame(err)
+			}
+		return nil
+	}
+	for _, fp := range planned.Files {
+		if !localGoPath(fp.Path) {
+			return nil, fmt.Errorf("invalid Go file path %q", fp.Path)
+		}
+		for _, suite := range fp.Suites {
+			if suite.Action == plan.Unchanged {
+				result.Diagnostics = append(result.Diagnostics, Diagnostic{fp.Package, suite.Name, suite.Position, append([]plan.Reason{}, suite.Reasons...)})
+				continue
+			}
+			if len(derived[key(fp.Path, suite.Name)]) > 0 {
+				bases = append(bases, pendingBase{fp, suite})
+				continue
+			}
+			if err := convert(fp, suite); err != nil {
+				return nil, err
 			}
 		}
 		for _, test := range fp.Tests {
@@ -188,6 +228,11 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 			if found != len(wanted) {
 				return nil, fmt.Errorf("test %s: %d of %d planned subtests not found in %s", test.Name, len(wanted)-found, len(wanted), fp.Path)
 			}
+		}
+	}
+	for _, b := range bases {
+		if err := convert(b.fp, b.suite); err != nil {
+			return nil, err
 		}
 	}
 	names := make([]string, 0, len(files))
@@ -246,6 +291,85 @@ func testNames(c *plan.Conversion) []string {
 	}
 	return names
 }
+// inheritHooks drops a derived suite's explicit call to its base's SetupTest
+// (first statement) or TearDownTest (last statement): the base fixture's
+// constructor runs both, in that same order. A derived hook that replaces the
+// base's without such a call would run the base hook too, so it is rejected,
+// as is any other call of a base hook.
+func inheritHooks(files map[string]*sourceFile, original, pkg, base string, methods map[string]movedMethod) error {
+	baseHas := func(name string) bool {
+		for file, f := range files {
+			if path.Dir(file) == path.Dir(original) && f.tree.Name.Name == pkg && findFunction(f.tree, name, base) != nil {
+				return true
+			}
+		}
+		return false
+	}
+	isBaseCall := func(m movedMethod, stmt dst.Stmt, hook string) bool {
+		es, ok := stmt.(*dst.ExprStmt)
+		if !ok {
+			return false
+		}
+		call, ok := es.X.(*dst.CallExpr)
+		if !ok || len(call.Args) != 0 {
+			return false
+		}
+		sel, ok := call.Fun.(*dst.SelectorExpr)
+		if !ok || sel.Sel.Name != hook {
+			return false
+		}
+		field, ok := sel.X.(*dst.SelectorExpr)
+		if !ok || field.Sel.Name != base {
+			return false
+		}
+		id, ok := field.X.(*dst.Ident)
+		return ok && receiverReferences(m)[id]
+	}
+	for i, hook := range []string{"SetupTest", "TearDownTest"} {
+		m, ok := methods[hook]
+		if !ok || m.fn.Body == nil || !baseHas(hook) {
+			continue
+		}
+		list := m.fn.Body.List
+		at := 0
+		if i == 1 {
+			at = len(list) - 1
+		}
+		if len(list) == 0 || !isBaseCall(m, list[at], hook) {
+			where := "first"
+			if i == 1 {
+				where = "last"
+			}
+			return fmt.Errorf("%s replaces %s.%s without calling it as its %s statement", hook, base, hook, where)
+		}
+		m.fn.Body.List = append(append([]dst.Stmt{}, list[:at]...), list[at+1:]...)
+	}
+	for _, m := range methods {
+		found := ""
+		dst.Inspect(m.fn, func(n dst.Node) bool {
+			if sel, ok := n.(*dst.SelectorExpr); ok && hook(sel.Sel.Name) {
+				if field, ok := sel.X.(*dst.SelectorExpr); ok && field.Sel.Name == base {
+					found = sel.Sel.Name
+				}
+			}
+			return found == ""
+		})
+		if found != "" {
+			return fmt.Errorf("%s calls %s.%s, which the base fixture's constructor already runs", m.fn.Name.Name, base, found)
+		}
+	}
+	return nil
+}
+
+// hook reports a testify lifecycle method name.
+func hook(name string) bool {
+	switch name {
+	case "SetupSuite", "TearDownSuite", "SetupTest", "TearDownTest", "BeforeTest", "AfterTest", "SetupSubTest", "TearDownSubTest":
+		return true
+	}
+	return false
+}
+
 func receiverType(fn *dst.FuncDecl) string {
 	if fn.Recv == nil || len(fn.Recv.List) == 0 {
 		return ""
@@ -274,8 +398,12 @@ type movedMethod struct {
 	name string
 }
 
-func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, error), origin *sourceFile, original string, s plan.Suite, owner SuiteError) error {
+func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, error), origin *sourceFile, original string, s plan.Suite, owner SuiteError, withT map[string]bool) error {
 	c := s.Conversion
+	base := c.Fixture.Base
+	if base != nil && c.Fixture.Shared != "" {
+		return fmt.Errorf("a suite with a base suite and SetupSuite is not converted")
+	}
 	var typeDecl *dst.GenDecl
 	var spec *dst.TypeSpec
 	for _, decl := range origin.tree.Decls {
@@ -432,6 +560,11 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 		n.subSetup = n.subSetup || h.Method.Name == "SetupSubTest"
 		n.subTeardown = n.subTeardown || h.Method.Name == "TearDownSubTest"
 	}
+	if base != nil {
+		if err := inheritHooks(files, original, origin.tree.Name.Name, base.Suite, methods); err != nil {
+			return err
+		}
+	}
 	for _, name := range ordered {
 		m := methods[name]
 		if m.fn.Body == nil {
@@ -470,6 +603,12 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 			}
 			return !usesRun
 		})
+	}
+	if base != nil {
+		// The base fixture provides withT for this suite's subtests.
+		withT[path.Dir(original)+":"+base.Suite] = withT[path.Dir(original)+":"+base.Suite] || usesRun
+	} else {
+		usesRun = usesRun || withT[path.Dir(original)+":"+s.Name]
 	}
 	for _, h := range c.Hooks {
 		m := methods[h.Method.Name]
@@ -551,6 +690,17 @@ func (f *fixtureType) withT(t *testing.T) func() {
  return func() { f.Assertions, f.t = assertions, parent }
 }
 `
+	if base != nil {
+		// The base fixture holds the assertions and t, and provides Require
+		// and withT.
+		template = `package fixture
+func constructor(t *testing.T) *fixtureType {
+ t.Helper()
+ f := &fixtureType{baseType: baseConstructor(t)}
+ return f
+}
+`
+	}
 	if c.Fixture.Shared != "" {
 		// SetupSuite runs once under the first test's t; a require failure
 		// there leaves the shared fixture nil, which fails every later test.
@@ -602,6 +752,10 @@ func (f *fixtureType) withT(t *testing.T) func() {
 				cur.Replace(dst.NewIdent(c.Fixture.Constructor))
 			case "sharedVar":
 				cur.Replace(dst.NewIdent(c.Fixture.Shared))
+			case "baseType":
+				cur.Replace(dst.NewIdent(base.Type))
+			case "baseConstructor":
+				cur.Replace(dst.NewIdent(base.Constructor))
 			case "f", "t":
 				if sel, ok := cur.Parent().(*dst.SelectorExpr); ok && sel.Sel == id {
 					break
@@ -630,7 +784,10 @@ func (f *fixtureType) withT(t *testing.T) func() {
 		return true
 	}, nil)
 	constructor := scaffold.Decls[0].(*dst.FuncDecl)
-	requireMethod := scaffold.Decls[1].(*dst.FuncDecl)
+	var requireMethod *dst.FuncDecl
+	if base == nil {
+		requireMethod = scaffold.Decls[1].(*dst.FuncDecl)
+	}
 	var body []dst.Stmt
 	last := len(constructor.Body.List) - 1
 	body = append(body, constructor.Body.List[:last]...)
@@ -707,13 +864,20 @@ func (f *fixtureType) withT(t *testing.T) func() {
 	constructor.Body.List = append(body, constructor.Body.List[last])
 	constructor.Decs.Before = dst.EmptyLine
 	constructor.Decs.After = dst.EmptyLine
-	requireMethod.Decs.Before = dst.EmptyLine
-	requireMethod.Decs.After = dst.EmptyLine
 	var fields []*dst.Field
-	fields = append(fields, &dst.Field{Type: &dst.StarExpr{X: qualified(packageNames["assert"], "Assertions")}}, &dst.Field{Names: []*dst.Ident{dst.NewIdent("t")}, Type: &dst.StarExpr{X: qualified(packageNames["testing"], "T")}})
+	if requireMethod != nil {
+		requireMethod.Decs.Before = dst.EmptyLine
+		requireMethod.Decs.After = dst.EmptyLine
+		fields = append(fields, &dst.Field{Type: &dst.StarExpr{X: qualified(packageNames["assert"], "Assertions")}}, &dst.Field{Names: []*dst.Ident{dst.NewIdent("t")}, Type: &dst.StarExpr{X: qualified(packageNames["testing"], "T")}})
+	} else {
+		fields = append(fields, &dst.Field{Type: &dst.StarExpr{X: dst.NewIdent(base.Type)}})
+	}
 	for _, field := range structure.Fields.List {
 		if len(field.Names) == 0 {
 			if sel, ok := field.Type.(*dst.SelectorExpr); ok && sel.Sel.Name == "Suite" {
+				continue
+			}
+			if id, ok := field.Type.(*dst.Ident); ok && base != nil && id.Name == base.Suite {
 				continue
 			}
 		}
@@ -761,8 +925,11 @@ func (f *fixtureType) withT(t *testing.T) func() {
 	if sharedVarDecl != nil {
 		target.tree.Decls = append(target.tree.Decls, sharedVarDecl)
 	}
-	target.tree.Decls = append(target.tree.Decls, constructor, requireMethod)
-	if usesRun {
+	target.tree.Decls = append(target.tree.Decls, constructor)
+	if requireMethod != nil {
+		target.tree.Decls = append(target.tree.Decls, requireMethod)
+	}
+	if usesRun && base == nil {
 		withT := scaffold.Decls[len(scaffold.Decls)-1].(*dst.FuncDecl)
 		withT.Decs.Start = dst.Decorations{"// withT points f at a subtest's t and returns a func that restores the parent's."}
 		withT.Decs.Before = dst.EmptyLine
@@ -876,15 +1043,31 @@ func (f *fixtureType) withT(t *testing.T) func() {
 		}
 		target.split = true
 	}
-	addImport(target, &dst.ImportSpec{Path: &dst.BasicLit{Kind: token.STRING, Value: strconv.Quote("testing")}})
+	addStdImport(target, "testing", nil)
 	if sharedVarDecl != nil {
 		addStdImport(target, "sync", nil)
 		if testMain != nil {
 			addStdImport(target, "os", nil)
 		}
 	}
+	// A derived fixture gets its assertions from the base fixture.
 	for _, p := range []string{"github.com/stretchr/testify/assert", "github.com/stretchr/testify/require"} {
-		addImport(target, &dst.ImportSpec{Path: &dst.BasicLit{Kind: token.STRING, Value: strconv.Quote(p)}})
+		if base == nil {
+			addImport(target, &dst.ImportSpec{Path: &dst.BasicLit{Kind: token.STRING, Value: strconv.Quote(p)}})
+		}
+	}
+	// f.BaseSuite (from s.BaseSuite) names the embedded base fixture now.
+	if base != nil {
+		for _, m := range methods {
+			dst.Inspect(m.fn, func(node dst.Node) bool {
+				if sel, ok := node.(*dst.SelectorExpr); ok && sel.Sel.Name == base.Suite {
+					if id, ok := sel.X.(*dst.Ident); ok && id.Name == n.f {
+						sel.Sel = dst.NewIdent(base.Type)
+					}
+				}
+				return true
+			})
+		}
 	}
 	// Code outside the suite's methods, such as a benchmark that builds the
 	// suite, would lose the type it refers to.

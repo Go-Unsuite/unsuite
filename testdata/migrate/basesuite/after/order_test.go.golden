@@ -1,0 +1,18 @@
+package sample
+
+import "testing"
+
+// orderFixture uses the base setup as is.
+type orderFixture struct{ *baseFixture }
+
+func newOrderFixture(t *testing.T) *orderFixture {
+	t.Helper()
+	f := &orderFixture{baseFixture: newBaseFixture(t)}
+	return f
+}
+
+func TestOrder_Write(t *testing.T) {
+	t.Parallel()
+	f := newOrderFixture(t)
+	f.FileExists(f.write("order", "1"))
+}

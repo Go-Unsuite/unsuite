@@ -35,11 +35,14 @@ type File struct {
 // Suite describes either a conversion or an unchanged suite with reasons.
 // Conversion is nil for unchanged suites, including naming collisions.
 type Suite struct {
-	Name       string         `json:"name"`
-	Position   model.Position `json:"position"`
-	Action     Action         `json:"action"`
-	Reasons    []Reason       `json:"reasons"`
-	Conversion *Conversion    `json:"conversion,omitempty"`
+	Name     string         `json:"name"`
+	Position model.Position `json:"position"`
+	// Base names the embedded base suite of a derived suite. A base converts
+	// only together with every suite embedding it.
+	Base       string      `json:"base,omitempty"`
+	Action     Action      `json:"action"`
+	Reasons    []Reason    `json:"reasons"`
+	Conversion *Conversion `json:"conversion,omitempty"`
 }
 
 // Action identifies the disposition of a suite.
@@ -84,6 +87,18 @@ type Fixture struct {
 	// once; each test's fixture starts as a copy of it. Empty when SetupSuite
 	// is absent or runs per test.
 	Shared string `json:"shared,omitempty"`
+	// Base is the shared fixture a derived suite's fixture embeds, built
+	// from the base suite it embedded; nil for other suites.
+	Base *BaseFixture `json:"base,omitempty"`
+}
+
+// BaseFixture names the fixture a base suite becomes. Its constructor runs
+// the base's SetupTest and registers its TearDownTest, and its helpers stay
+// methods on it, reachable from each derived fixture through embedding.
+type BaseFixture struct {
+	Suite       string `json:"suite"`
+	Type        string `json:"type"`
+	Constructor string `json:"constructor"`
 }
 
 // Hook maps an original lifecycle method to its destination in the new tests.
@@ -292,7 +307,7 @@ func Build(discovered *model.Report, analyzed *analysis.Report) (*Report, error)
 		}
 	}
 	for id, s := range suites {
-		result := Suite{Name: s.Name, Position: s.Position, Action: Convert, Reasons: []Reason{}}
+		result := Suite{Name: s.Name, Position: s.Position, Base: s.Base, Action: Convert, Reasons: []Reason{}}
 		a, known := eligibility[id]
 		for _, f := range analyzed.Findings {
 			if suiteFinding(discovered, s, f) && f.Severity == "report" {
@@ -427,9 +442,14 @@ func conversion(s model.Suite) *Conversion {
 		Hooks:   []Hook{}, Helpers: append([]model.Method{}, s.Helpers...), Tests: []SuiteTest{}, EntryPoints: append([]model.Test{}, s.EntryPoints...),
 	}
 	c.RewriteOriginal = c.NewFile == s.Position.File
+	if s.Base != "" {
+		b := conversion(model.Suite{Name: s.Base})
+		c.Fixture.Base = &BaseFixture{Suite: s.Base, Type: b.Fixture.Type, Constructor: b.Fixture.Constructor}
+	}
 	for _, field := range s.Fields {
-		// Discovery includes the embedded testify base; the fixture replaces it.
-		if field.Name == "Suite" && field.Type == "suite.Suite" {
+		// Discovery includes the embedded testify base, or the embedded base
+		// suite; the fixture replaces it.
+		if (field.Name == "Suite" && field.Type == "suite.Suite") || (s.Base != "" && field.Name == s.Base) {
 			continue
 		}
 		c.Fixture.Fields = append(c.Fixture.Fields, field)

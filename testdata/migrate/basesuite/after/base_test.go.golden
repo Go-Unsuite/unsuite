@@ -1,0 +1,46 @@
+package sample
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// baseFixture gives every store suite its own directory.
+type baseFixture struct {
+	*assert.Assertions
+	t   *testing.T
+	dir string
+}
+
+func newBaseFixture(t *testing.T) *baseFixture {
+	t.Helper()
+	f := &baseFixture{Assertions: assert.New(t), t: t}
+	f.dir = f.t.TempDir()
+	t.Cleanup(func() {
+		f.NoError(os.RemoveAll(f.dir))
+	})
+	return f
+}
+
+func (f *baseFixture) Require() *require.Assertions {
+	return require.New(f.t)
+}
+
+// withT points f at a subtest's t and returns a func that restores the parent's.
+func (f *baseFixture) withT(t *testing.T) func() {
+	assertions, parent := f.Assertions, f.t
+	f.Assertions, f.t = assert.New(t), t
+	return func() { f.Assertions, f.t = assertions, parent }
+}
+
+// write puts a file in the test's directory.
+func (f *baseFixture) write(name, data string) string {
+	f.t.Helper()
+	path := filepath.Join(f.dir, name)
+	f.Require().NoError(os.WriteFile(path, []byte(data), 0o600))
+	return path
+}

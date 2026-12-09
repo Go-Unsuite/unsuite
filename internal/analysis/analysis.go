@@ -268,16 +268,31 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 				s.Convertible = false
 				add(id, "report", st.Name, "", pos, reason, fix)
 			}
+			// A base suite of the same package with only per-test hooks and
+			// helpers becomes a shared fixture that this suite's fixture embeds.
+			problem := baseProblem(r.Suites, s.Package, s.Base)
 			for _, field := range st.Embedded {
 				if named(field.Type(), "github.com/stretchr/testify/suite", "Suite") {
 					continue
 				}
-				if suiteType(field.Type(), map[types.Type]bool{}) {
-					report("R001", p.Position(field.Pos()), "Embedded custom base suite is left unchanged because its lifecycle and state cannot be converted safely.", "Replace the embedded custom base suite with a direct suite.Suite embedding and move its fields and methods onto this suite.")
+				if !suiteType(field.Type(), map[types.Type]bool{}) {
+					continue
+				}
+				switch {
+				case s.Base != "" && field.Name() == s.Base && problem == "":
+				case s.Base != "" && field.Name() == s.Base:
+					report("R001", p.Position(field.Pos()), "Embedded base suite "+s.Base+" is left unchanged: "+problem+".", "Move what "+s.Base+" shares into each suite that embeds it, or remove it from "+s.Base+", before converting.")
+				default:
+					report("R001", p.Position(field.Pos()), "Embedded custom base suite is left unchanged: only a base suite declared in this package, embedded by value and itself embedding suite.Suite, converts.", "Embed the base by value from this package, or replace it with a direct suite.Suite embedding and move its fields and methods onto this suite.")
 				}
 			}
 			for i := 0; i < st.Methods.Len(); i++ {
 				sel := st.Methods.At(i)
+				// SetupTest and TearDownTest from a convertible base run in its
+				// fixture constructor.
+				if s.Base != "" && problem == "" && len(sel.Index()) == 2 && (sel.Obj().Name() == "SetupTest" || sel.Obj().Name() == "TearDownTest") {
+					continue
+				}
 				if hook(sel.Obj().Name()) && len(sel.Index()) > 1 {
 					report("R002", st.Position, "Indirect implementation of "+sel.Obj().Name()+" through embedding is left unchanged.", "Declare "+sel.Obj().Name()+" directly on "+st.Name+" and move the embedded hook body into it.")
 				}
@@ -410,8 +425,15 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 						check(fn, recv, fn.Name)
 						checkCalls(fn, recv, fn.Name)
 						checkSubtests(fn.Subtests, recv, fn.Name)
+						base := ""
+						for _, b := range r.Suites {
+							if b.Package == p.Path && b.Name == recv {
+								base = b.Base
+							}
+						}
 						for _, h := range p.Functions {
-							if receiver(h.Object) == recv && hook(h.Name) {
+							// A base suite's hooks run around this test too.
+							if (receiver(h.Object) == recv || (base != "" && receiver(h.Object) == base)) && hook(h.Name) {
 								check(h, recv, fn.Name)
 								checkCalls(h, recv, fn.Name)
 							}
@@ -656,6 +678,32 @@ func hook(name string) bool {
 	}
 	return false
 }
+// baseProblem says why base, the embedded base suite of a derived suite in
+// pkg, cannot become a shared fixture, or returns "" when it can.
+func baseProblem(suites []Suite, pkg, base string) string {
+	if base == "" {
+		return ""
+	}
+	for _, b := range suites {
+		if b.Package != pkg || b.Name != base {
+			continue
+		}
+		switch {
+		case len(b.Tests) > 0:
+			return "it declares tests, which testify runs for every suite embedding it"
+		case len(b.EntryPoints) > 0:
+			return "it is also run as a suite of its own"
+		}
+		for _, h := range b.Hooks {
+			if h.Name != "SetupTest" && h.Name != "TearDownTest" {
+				return "it declares " + h.Name + ", and only SetupTest and TearDownTest move into a shared fixture"
+			}
+		}
+		return ""
+	}
+	return "it was not found"
+}
+
 func isTestMethod(name string) bool { return len(name) >= 4 && name[:4] == "Test" }
 func processCall(f *types.Func) bool {
 	if f.Pkg() == nil {

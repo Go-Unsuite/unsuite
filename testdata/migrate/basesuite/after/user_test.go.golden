@@ -1,0 +1,37 @@
+package sample
+
+import (
+	"os"
+	"testing"
+)
+
+// userFixture inherits the directory and adds a user name.
+type userFixture struct {
+	*baseFixture
+	name string
+}
+
+func newUserFixture(t *testing.T) *userFixture {
+	t.Helper()
+	f := &userFixture{baseFixture: newBaseFixture(t)}
+	f.name = "ann"
+	return f
+}
+
+func TestUser_Run(t *testing.T) {
+	t.Parallel()
+	f := newUserFixture(t)
+	t.Run("nested", func(t *testing.T) {
+		defer f.withT(t)()
+		f.NotEmpty(f.baseFixture.dir)
+	})
+}
+
+func TestUser_Write(t *testing.T) {
+	t.Parallel()
+	f := newUserFixture(t)
+	path := f.write("user", f.name)
+	data, err := os.ReadFile(path)
+	f.NoError(err)
+	f.Equal("ann", string(data))
+}
