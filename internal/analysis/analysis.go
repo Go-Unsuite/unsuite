@@ -678,6 +678,7 @@ func hook(name string) bool {
 	}
 	return false
 }
+
 // baseProblem says why base, the embedded base suite of a derived suite in
 // pkg, cannot become a shared fixture, or returns "" when it can.
 func baseProblem(suites []Suite, pkg, base string) string {

@@ -129,36 +129,36 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 		if suite.Action != plan.Convert || suite.Conversion == nil {
 			return fmt.Errorf("suite %s: missing conversion", suite.Name)
 		}
-			c := suite.Conversion
-			if !localGoPath(c.NewFile) {
-				return fmt.Errorf("suite %s: invalid Go file path %q", suite.Name, c.NewFile)
+		c := suite.Conversion
+		if !localGoPath(c.NewFile) {
+			return fmt.Errorf("suite %s: invalid Go file path %q", suite.Name, c.NewFile)
+		}
+		for _, name := range append([]string{c.Fixture.Type, c.Fixture.Constructor}, testNames(c)...) {
+			if !token.IsIdentifier(name) || name == "_" {
+				return fmt.Errorf("suite %s: invalid generated identifier %q", suite.Name, name)
 			}
-			for _, name := range append([]string{c.Fixture.Type, c.Fixture.Constructor}, testNames(c)...) {
-				if !token.IsIdentifier(name) || name == "_" {
-					return fmt.Errorf("suite %s: invalid generated identifier %q", suite.Name, name)
-				}
+		}
+		// Parse sibling sources as well so unplanned methods cannot escape the
+		// coverage check merely because their file has no planned method.
+		var siblings []string
+		for name := range sources {
+			if path.Dir(name) == path.Dir(fp.Path) && strings.HasSuffix(name, ".go") {
+				siblings = append(siblings, name)
 			}
-			// Parse sibling sources as well so unplanned methods cannot escape the
-			// coverage check merely because their file has no planned method.
-			var siblings []string
-			for name := range sources {
-				if path.Dir(name) == path.Dir(fp.Path) && strings.HasSuffix(name, ".go") {
-					siblings = append(siblings, name)
-				}
-			}
-			sort.Strings(siblings)
-			for _, name := range siblings {
-				if _, err := get(name); err != nil {
-					return err
-				}
-			}
-			origin, err := get(fp.Path)
-			if err != nil {
+		}
+		sort.Strings(siblings)
+		for _, name := range siblings {
+			if _, err := get(name); err != nil {
 				return err
 			}
-			if err := convertSuite(files, get, origin, fp.Path, suite, SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position}, withT); err != nil {
-				return blame(err)
-			}
+		}
+		origin, err := get(fp.Path)
+		if err != nil {
+			return err
+		}
+		if err := convertSuite(files, get, origin, fp.Path, suite, SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position}, withT); err != nil {
+			return blame(err)
+		}
 		return nil
 	}
 	for _, fp := range planned.Files {
@@ -291,6 +291,7 @@ func testNames(c *plan.Conversion) []string {
 	}
 	return names
 }
+
 // inheritHooks drops a derived suite's explicit call to its base's SetupTest
 // (first statement) or TearDownTest (last statement): the base fixture's
 // constructor runs both, in that same order. A derived hook that replaces the
