@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -53,6 +54,7 @@ type summaryReport struct {
 	Settings     options               `json:"settings"`
 	NeedsReview  bool                  `json:"needs_review"`
 	Counts       summaryCounts         `json:"counts"`
+	Page         findingPage           `json:"page"`
 	Findings     []findingGroup        `json:"findings"`
 	Skipped      []load.Skipped        `json:"skipped"`
 	Outcome      *migrationOutcome     `json:"outcome,omitempty"`
@@ -60,6 +62,15 @@ type summaryReport struct {
 	Verification []verificationSummary `json:"verification,omitempty"`
 	Flaky        []flakySummary        `json:"flaky,omitempty"`
 	Assertions   []stdlib.Finding      `json:"assertions,omitempty"`
+}
+
+type findingPage struct {
+	Rule     string `json:"rule,omitempty"`
+	Offset   int    `json:"offset"`
+	Limit    int    `json:"limit"`
+	Total    int    `json:"total_groups"`
+	Returned int    `json:"returned_groups"`
+	Next     *int   `json:"next_offset,omitempty"`
 }
 
 type verificationSummary struct {
@@ -167,6 +178,24 @@ func summarize(o options, report *analysis.Report) summaryReport {
 	})
 	s.Counts.Groups = len(s.Findings)
 	s.NeedsReview = report.HasBlockers() || s.Counts.Convertible != s.Counts.Suites || s.Counts.Parallel != s.Counts.Tests || s.Counts.Skipped > 0
+	selected := s.Findings[:0]
+	for _, f := range s.Findings {
+		if o.Rule == "" || f.RuleID == o.Rule {
+			selected = append(selected, f)
+		}
+	}
+	s.Page = findingPage{Rule: o.Rule, Offset: o.Offset, Limit: o.Limit, Total: len(selected)}
+	start := min(o.Offset, len(selected))
+	end := len(selected)
+	if o.Limit > 0 && o.Limit < end-start {
+		end = start + o.Limit
+	}
+	s.Findings = selected[start:end]
+	s.Page.Returned = len(s.Findings)
+	if end < len(selected) {
+		next := end
+		s.Page.Next = &next
+	}
 	return s
 }
 
@@ -195,12 +224,16 @@ func printSummary(o options, s summaryReport) error {
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "%d/%d suites convertible; %d/%d tests eligible for parallel execution; %d findings at %d distinct diagnostic groups; %d skipped packages; needs_review=%t\n", s.Counts.Convertible, s.Counts.Suites, s.Counts.Parallel, s.Counts.Tests, s.Counts.Findings, s.Counts.Groups, s.Counts.Skipped, s.NeedsReview)
+	fmt.Fprintf(&out, "Showing %d of %d matching diagnostic groups (offset=%d, limit=%d)\n", s.Page.Returned, s.Page.Total, s.Page.Offset, s.Page.Limit)
+	if s.Page.Next != nil {
+		fmt.Fprintf(&out, "More findings: rerun with --summary --offset=%d and the same rule and package filters\n", *s.Page.Next)
+	}
 	for _, f := range s.Findings {
 		fmt.Fprintf(&out, "%s %s %s (%s; %d subjects): %s\n  Fix: %s\n", f.RuleID, f.Severity, f.Position, strings.Join(f.Effects, ","), len(f.Subjects), f.Reason, f.SuggestedFix)
 	}
 	for _, d := range s.Diagnostics {
 		for _, r := range d.Reasons {
-			fmt.Fprintf(&out, "unchanged suite %s: %s\n", d.Suite, r.Message)
+			fmt.Fprintf(&out, "unchanged suite %s (%s): %s\n", d.Suite, d.Position, r.Message)
 		}
 	}
 	for _, f := range s.Verification {
@@ -291,6 +324,17 @@ func reportError(args []string, err error) {
 		if errors.As(err, &failed) {
 			written = failed.Written
 		}
+		code := "tool_error"
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			code = "timeout"
+		case errors.Is(err, context.Canceled):
+			code = "canceled"
+		case errors.Is(err, errSourceChanged):
+			code = "source_changed"
+		case failed != nil:
+			code = "write_failed"
+		}
 		_ = json.NewEncoder(os.Stdout).Encode(struct {
 			Schema  int      `json:"schema"`
 			Format  string   `json:"format"`
@@ -298,7 +342,7 @@ func reportError(args []string, err error) {
 			Code    string   `json:"code"`
 			Message string   `json:"message"`
 			Written []string `json:"written"`
-		}{1, "error", command, "tool_error", err.Error(), written})
+		}{1, "error", command, code, err.Error(), written})
 	}
 	fmt.Fprintln(os.Stderr, err)
 }

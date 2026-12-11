@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/mchau/unsuite/internal/load"
+	"github.com/mchau/unsuite/internal/model"
 	"github.com/mchau/unsuite/internal/plan"
 	"github.com/mchau/unsuite/internal/rewrite"
 	"github.com/mchau/unsuite/internal/stdlib"
@@ -84,7 +86,7 @@ func migrate(ctx context.Context, o options, patterns []string) error {
 		return err
 	}
 	restrict(planned, suiteFilter, o.Parallelize)
-	sources, err := readSources(dir, planned)
+	sources, err := readSources(dir, planned, discovered)
 	if err != nil {
 		return err
 	}
@@ -379,7 +381,7 @@ func restrict(planned *plan.Report, suiteFilter *regexp.Regexp, parallelize bool
 
 // readSources reads every Go file in each planned file's directory, because
 // rewrite checks sibling files for methods and name collisions.
-func readSources(dir string, planned *plan.Report) (map[string][]byte, error) {
+func readSources(dir string, planned *plan.Report, discovered *model.Report) (map[string][]byte, error) {
 	sources := map[string][]byte{}
 	seen := map[string]bool{}
 	for _, f := range planned.Files {
@@ -402,6 +404,16 @@ func readSources(dir string, planned *plan.Report) (map[string][]byte, error) {
 				return nil, fmt.Errorf("migrate: %w", err)
 			}
 			sources[name] = data
+		}
+	}
+	for _, pkg := range discovered.Packages {
+		for name, hash := range pkg.SourceHashes {
+			if !seen[path.Dir(name)] {
+				continue
+			}
+			if data, ok := sources[name]; !ok || sha256.Sum256(data) != hash {
+				return nil, fmt.Errorf("migrate: %w during analysis: %s", errSourceChanged, name)
+			}
 		}
 	}
 	return sources, nil

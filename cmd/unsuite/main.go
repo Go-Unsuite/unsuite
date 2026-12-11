@@ -24,6 +24,9 @@ import (
 
 type options struct {
 	Summary     bool          `json:"summary"`
+	Limit       int           `json:"limit"`
+	Offset      int           `json:"offset"`
+	Rule        string        `json:"rule"`
 	Jobs        int           `json:"jobs"`
 	Shuffle     string        `json:"shuffle"`
 	Timeout     time.Duration `json:"timeout"`
@@ -107,6 +110,9 @@ func execute(args []string) error {
 	f.Usage = func() { fmt.Fprint(os.Stderr, usage); f.PrintDefaults() }
 	f.BoolVar(&o.JSON, "json", false, "print JSON")
 	f.BoolVar(&o.Summary, "summary", false, "group findings and print concise outcomes (omit diffs and discovery details)")
+	f.IntVar(&o.Limit, "limit", 50, "maximum diagnostic groups in a summary page (0 means all); requires --summary")
+	f.IntVar(&o.Offset, "offset", 0, "skip diagnostic groups in a summary; requires --summary")
+	f.StringVar(&o.Rule, "rule", "", "exact rule ID to show in summary findings; requires --summary")
 	f.BoolVar(&o.Progress, "progress", false, "print phase and verification progress on stderr")
 	f.BoolVar(&o.Timings, "timings", false, "print stage_seconds JSON on stderr")
 	f.DurationVar(&o.Timeout, "timeout", 0, "overall time limit, for example 5m (0 means no limit)")
@@ -144,6 +150,16 @@ func execute(args []string) error {
 	}
 	given := map[string]bool{}
 	f.Visit(func(value *flag.Flag) { given[value.Name] = true })
+	if o.Limit < 0 || o.Offset < 0 {
+		return fmt.Errorf("--limit and --offset must not be negative")
+	}
+	if !o.Summary {
+		for _, name := range []string{"limit", "offset", "rule"} {
+			if given[name] {
+				return fmt.Errorf("--%s requires --summary", name)
+			}
+		}
+	}
 	if o.Timeout < 0 {
 		return fmt.Errorf("--timeout must not be negative")
 	}

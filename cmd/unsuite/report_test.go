@@ -80,7 +80,7 @@ func TestSummaryReportsReviewEvenWithExitZero(t *testing.T) {
 func TestJSONErrorsAndIgnoredFlags(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
-	for _, args := range [][]string{{"analyze", "--verify"}, {"analyze", "--assert=testify"}, {"analyze", "--suite=A"}, {"analyze", "--parallelize"}, {"migrate", "--count=2"}, {"migrate", "--jobs=2"}, {"migrate", "--shuffle=7"}, {"migrate", "--style=functions"}, {"analyze", "--timeout=-1s"}} {
+	for _, args := range [][]string{{"analyze", "--verify"}, {"analyze", "--assert=testify"}, {"analyze", "--suite=A"}, {"analyze", "--parallelize"}, {"migrate", "--count=2"}, {"migrate", "--jobs=2"}, {"migrate", "--shuffle=7"}, {"migrate", "--style=functions"}, {"analyze", "--timeout=-1s"}, {"analyze", "--limit=2"}, {"analyze", "--summary", "--limit=-1"}, {"analyze", "--summary", "--offset=-1"}, {"analyze", "--rule=P007"}} {
 		args = append(args, "--json")
 		r := runUnsuite(t, binary, repository(t, ""), "0", args...)
 		requireCode(t, r, 2)
@@ -143,5 +143,36 @@ func TestVersionAndTimeout(t *testing.T) {
 	requireCode(t, r, 2)
 	if !json.Valid([]byte(r.stdout)) || !strings.Contains(r.stdout, "deadline exceeded") {
 		t.Errorf("missing timeout error: %+v", r)
+	}
+}
+
+func TestSummaryPagesRetainGlobalStatusAndCounts(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		offset, rule string
+		returned     int
+	}{{"0", "P009", 2}, {"2", "P009", 2}, {"4", "P009", 2}, {"6", "P009", 0}, {"0", "P001", 0}} {
+		r := runUnsuite(t, binary, root, "0", "analyze", "--json", "--summary", "--limit=2", "--offset="+tc.offset, "--rule="+tc.rule, "./testdata/analyze/hookspelling")
+		requireCode(t, r, 0)
+		var s struct {
+			Page        findingPage
+			Counts      summaryCounts
+			NeedsReview bool `json:"needs_review"`
+			Findings    []json.RawMessage
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &s); err != nil {
+			t.Fatal(err)
+		}
+		if !s.NeedsReview || s.Counts.Groups != 6 || len(s.Findings) != tc.returned || s.Page.Returned != tc.returned {
+			t.Errorf("lost global counts or paging: %s", r.stdout)
+		}
+		if tc.offset == "0" && tc.rule == "P009" && (s.Page.Next == nil || *s.Page.Next != 2 || s.Page.Total != 6) {
+			t.Errorf("missing continuation: %s", r.stdout)
+		}
 	}
 }

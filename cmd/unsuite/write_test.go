@@ -7,6 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mchau/unsuite/internal/analysis"
+	"github.com/mchau/unsuite/internal/load"
+	"github.com/mchau/unsuite/internal/model"
+	"github.com/mchau/unsuite/internal/plan"
 )
 
 func TestWriteSourcesRefusesChangedAndSymlinkTargets(t *testing.T) {
@@ -93,6 +98,7 @@ type EditSuite struct { suite.Suite }
 func (s *EditSuite) TestEdit() {
  if err := os.WriteFile(os.Getenv("UNSUITE_EDIT_FILE"), []byte("package sample\n// user edit\n"), 0600); err != nil { s.T().Fatal(err) }
 }
+
 func TestEdit(t *testing.T) { suite.Run(t, new(EditSuite)) }
 `
 	if err := os.WriteFile(target, []byte(input), 0o600); err != nil {
@@ -100,11 +106,49 @@ func TestEdit(t *testing.T) { suite.Run(t, new(EditSuite)) }
 	}
 	r := runUnsuiteEnv(t, binary, dir, "0", []string{"UNSUITE_EDIT_FILE=" + target}, "migrate", "--json", "--write", "--verify", "--shuffle=37")
 	requireCode(t, r, 2)
-	if !strings.Contains(r.stdout, "source changed since analysis") || !strings.Contains(r.stdout, `"written":[]`) {
+	if !strings.Contains(r.stdout, "source changed since analysis") || !strings.Contains(r.stdout, `"written":[]`) || !strings.Contains(r.stdout, `"code":"source_changed"`) {
 		t.Errorf("missing write conflict report: %+v", r)
 	}
 	data, err := os.ReadFile(target)
 	if err != nil || string(data) != "package sample\n// user edit\n" {
 		t.Fatalf("user edit lost: %q, %v", data, err)
+	}
+}
+
+func TestReadSourcesRejectsEditsAfterLoading(t *testing.T) {
+	t.Parallel()
+	root := migrationRepository(t, rewardsSample)
+	loaded, _, err := load.Packages(context.Background(), root, []string{"."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	discovered, err := model.Discover(loaded, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	analyzed := analysis.AnalyzeWithOptions(discovered, analysis.Options{Dir: root})
+	planned, err := plan.Build(discovered, analyzed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSources(root, planned, discovered); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "rewards_test.go")
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, append(data, []byte("\n// user edit\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSources(root, planned, discovered); err == nil || !strings.Contains(err.Error(), "source changed during analysis") {
+		t.Fatalf("did not detect stale syntax: %v", err)
+	}
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSources(root, planned, discovered); !errors.Is(err, errSourceChanged) {
+		t.Fatalf("did not detect deleted source: %v", err)
 	}
 }

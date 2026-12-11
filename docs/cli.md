@@ -70,7 +70,7 @@ Usage: unsuite <analyze|migrate> [settings] [packages]
 
 `unsuite analyze --help` and `unsuite migrate --help` print that line and the flag list on stderr, then exit 0. The help text uses one dash. The double-dash form in the examples is the same flag. `analyze --help` does not list `--dry-run`, `--write`, or `--style`. Those exist only on `migrate`.
 
-Common flags are `--json`, `--summary`, `--trust`, `--progress`, `--timings`, and `--timeout`. All other flags below are migration-only; `analyze` rejects them. Explicit `--count`, `--jobs`, and `--shuffle` require `--verify`. The examples use the cart suite in [examples/setup-test.md](examples/setup-test.md) unless the cell says otherwise.
+Common flags are `--json`, `--summary`, `--limit`, `--offset`, `--rule`, `--trust`, `--progress`, `--timings`, and `--timeout`. All other flags below are migration-only; `analyze` rejects them. Explicit `--count`, `--jobs`, and `--shuffle` require `--verify`. The examples use the cart suite in [examples/setup-test.md](examples/setup-test.md) unless the cell says otherwise.
 
 | Flag | Default | What it does | Example |
 | --- | --- | --- | --- |
@@ -85,6 +85,9 @@ Common flags are `--json`, `--summary`, `--trust`, `--progress`, `--timings`, an
 | `--write` | false | `migrate` only. Write files. Passing it turns dry-run off | `unsuite migrate --write --verify .` writes after verification. Stderr on the cart suite: `wrote 1 file` |
 | `--style` | `fixture` | `migrate` only. Only `fixture` is supported. `functions` always fails before loading packages | `unsuite migrate --style=functions .` exits 2: `--style=functions is not implemented; use fixture` |
 | `--summary` | false | Both commands. Group repeated findings; omit discovery details, plans, diffs, and raw verification logs | `unsuite analyze --json --summary ./...`. See [summary schema](summary-schema.md) |
+| `--limit` | `50` | Maximum diagnostic groups in a summary page; `0` returns all. Requires `--summary` | `unsuite analyze --json --summary --limit=20 ./...` |
+| `--offset` | `0` | Skip this many matching groups. Requires `--summary` | `unsuite analyze --json --summary --limit=20 --offset=20 ./...` |
+| `--rule` | empty | Exact rule ID to show in summary findings. Requires `--summary`; global counts, review status, migration, and exit status are unchanged | `unsuite analyze --json --summary --rule=P007 ./...` |
 | `--jobs` | `1` | Maximum packages verified concurrently. Requires `--verify`; `1` is serial | `unsuite migrate --verify --jobs=2 ./...` |
 | `--shuffle` | `on` | Signed 64-bit integer seed or `on` to choose one. Requires `--verify`; the resolved seed is recorded in settings and reused for baselines and retries | `unsuite migrate --verify --shuffle=37 .` |
 | `--progress` | false | Print phase and per-package verification progress on stderr; stdout remains the requested report | `unsuite migrate --verify --progress ./...` |
@@ -200,13 +203,17 @@ With `--json`, tool errors (exit 2) print one document on stdout:
 {"schema":1,"format":"error","command":"migrate","code":"tool_error","message":"...","written":[]}
 ```
 
-`message` is human-readable; do not parse it as a stable error code. `written`
+`code` is `timeout`, `canceled`, `source_changed`, `write_failed`, or the
+general `tool_error`. `message` is human-readable; do not parse it as a stable
+error code. `written`
 is a sorted list of paths already applied if a write failed partway through.
 Errors also print on stderr. Exit 1 still returns the normal report, and can
 mean some changes were successfully written.
 
-Writes check that the captured source files have not changed while analysis
-and verification were running. Existing file symlinks and other non-regular
+The loader hashes the exact source bytes it parses. Migration compares those
+hashes with the source snapshot before rewriting, then checks that snapshot
+again before applying changes. This catches edits made during loading,
+analysis, and verification. Existing file symlinks and other non-regular
 targets are refused. Every replacement is staged beside its target, synced,
 and closed before any target is changed; permissions are preserved, and each
 replacement uses an atomic rename. A multi-file migration is not a filesystem

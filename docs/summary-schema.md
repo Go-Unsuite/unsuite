@@ -6,7 +6,7 @@ outcome. Omit `--summary` to retrieve full discovery, plans, diffs, and logs.
 The default report formats remain available.
 
 The compact JSON document has `schema: 1`, `format: "summary"`, resolved
-`settings`, `needs_review`, `counts`, `findings`, and `skipped` arrays.
+`settings`, `needs_review`, `counts`, `page`, `findings`, and `skipped`.
 Collections and identities are deterministic for the same inputs and settings;
 verification's random seed is resolved and recorded when verification runs.
 
@@ -18,6 +18,21 @@ not applied changes. `needs_review` is true when suites cannot convert,
 tests cannot run in parallel, packages were skipped, or migration encountered
 diagnostics, verification failures, sequential fallbacks, or kept assertions.
 It can be true even when the exit code is 0.
+
+By default only 50 diagnostic groups are returned. `--limit=0` returns all;
+`--limit=<n> --offset=<n>` selects a page. `--rule=P007` filters groups by exact
+rule ID. These flags require `--summary` and do not change analysis, migration,
+exit status, global counts, or `needs_review`. Each returned group still retains
+every affected subject. `page` contains `offset`, `limit`, `total_groups`,
+`returned_groups`, optional `rule`, and `next_offset` when another page exists.
+`total_groups` is the count after the rule filter; `counts.finding_groups` is
+the count before filtering. Use the same source, settings, and rule filter for
+subsequent pages; source edits may change the ordering.
+
+```sh
+unsuite analyze --json --summary --rule=P007 --limit=20 ./...
+unsuite analyze --json --summary --rule=P007 --limit=20 --offset=20 ./...
+```
 
 Each grouped finding includes:
 

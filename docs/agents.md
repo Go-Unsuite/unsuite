@@ -9,14 +9,19 @@ walkthrough is [tutorial.md](tutorial.md), and the flag list is [cli.md](cli.md)
 
 Use `unsuite` to turn testify suites into plain, parallel Go tests. Start with
 `--json --summary`; grouped findings retain source positions, fixes, stable IDs,
-and every affected package, suite, and test. Omit `--summary` for full detail.
+and every affected package, suite, and test within each returned group.
+Summary defaults to 50 groups: follow `page.next_offset`, or filter with
+`--rule=P007`. Counts and `needs_review` always describe the whole analysis.
+Omit `--summary` for full detail, or use `--limit=0` for all groups.
 
 1. **Analyze.** `unsuite analyze --json --summary ./...`
    - Exit 0 does not mean every suite can convert or every test can run in
      parallel. Inspect `needs_review`, counts, finding `effects`, and `skipped`.
      Exit 1 means blockers or skipped packages. Exit 2 is a tool error; with
      `--json`, stdout contains an error document with `code`, `message`, and
-     paths already `written` if a write failed partway through.
+     paths already `written` if a write failed partway through. A `source_changed`
+     error means to preserve the edit and re-analyze; `timeout` and `canceled`
+     indicate an interrupted operation. Never retry a partial write blindly.
    - Each grouped finding has `id`, `rule_id`, `severity`, `position`, `reason`,
      `suggested_fix`, `rule_url`, `effects`, and `subjects`. Match a subject by
      package as well as suite and test. IDs identify diagnostic content, not

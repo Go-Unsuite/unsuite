@@ -2,8 +2,10 @@ package load
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"go/version"
@@ -12,20 +14,22 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/packages"
 )
 
 // Package contains a loaded package, including test files and type information.
 type Package struct {
-	ID         string
-	Name       string
-	PkgPath    string
-	Fset       *token.FileSet
-	Syntax     []*ast.File
-	Types      *types.Package
-	TypesInfo  *types.Info
-	TypesSizes types.Sizes
+	ID           string
+	Name         string
+	PkgPath      string
+	Fset         *token.FileSet
+	Syntax       []*ast.File
+	Types        *types.Package
+	TypesInfo    *types.Info
+	TypesSizes   types.Sizes
+	SourceHashes map[string][32]byte
 }
 
 // Skipped is a matched package left out because it does not load or
@@ -57,11 +61,20 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, [
 			return nil, nil, fmt.Errorf("load packages: %w", err)
 		}
 	}
+	hashes := map[string][32]byte{}
+	var hashMu sync.Mutex
 	loaded, err := packages.Load(&packages.Config{
 		Context: ctx,
 		Dir:     dir,
 		Tests:   true,
 		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes | packages.NeedModule,
+		ParseFile: func(fset *token.FileSet, filename string, src []byte) (*ast.File, error) {
+			hash := sha256.Sum256(src)
+			hashMu.Lock()
+			hashes[filename] = hash
+			hashMu.Unlock()
+			return parser.ParseFile(fset, filename, src, parser.AllErrors|parser.ParseComments)
+		},
 	}, patterns...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load packages: %w", err)
@@ -96,10 +109,18 @@ func Packages(ctx context.Context, dir string, patterns []string) ([]*Package, [
 		if testMain(p) || failed[group(p)] != nil || (excluded[group(p)] && len(p.Syntax) == 0) {
 			continue
 		}
+		sourceHashes := map[string][32]byte{}
+		for _, file := range p.Syntax {
+			filename := p.Fset.Position(file.Pos()).Filename
+			if hash, ok := hashes[filename]; ok {
+				sourceHashes[filename] = hash
+			}
+		}
 		result = append(result, &Package{
 			ID: p.ID, Name: p.Name, PkgPath: p.PkgPath,
 			Fset: p.Fset, Syntax: p.Syntax, Types: p.Types, TypesInfo: p.TypesInfo,
-			TypesSizes: p.TypesSizes,
+			TypesSizes:   p.TypesSizes,
+			SourceHashes: sourceHashes,
 		})
 	}
 	var all []string

@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 )
+
+var errSourceChanged = errors.New("source changed")
 
 type writeError struct {
 	Written []string `json:"written"`
@@ -36,7 +39,7 @@ func writeSources(ctx context.Context, root string, sources, files map[string][]
 			return nil
 		}
 		if statErr != nil {
-			return fmt.Errorf("source changed since analysis: %s: %w", name, statErr)
+			return fmt.Errorf("%w since analysis: %s: %w", errSourceChanged, name, statErr)
 		}
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("refusing non-regular target: %s", name)
@@ -46,7 +49,7 @@ func writeSources(ctx context.Context, root string, sources, files map[string][]
 			return readErr
 		}
 		if !existed || !bytes.Equal(before, current) {
-			return fmt.Errorf("source changed since analysis: %s", name)
+			return fmt.Errorf("%w since analysis: %s", errSourceChanged, name)
 		}
 		return nil
 	}
