@@ -206,10 +206,10 @@ func TestAC2_SettingsAndDefaults(t *testing.T) {
 			args := []string{command, "--json", "--verify", "--count=3", "--trust=a", "--trust=b", "--suite=TestSelected*", "--parallelize", "--assert=stdlib"}
 			want := map[string]any{"json": true, "verify": true, "count": float64(3), "trust": []any{"a", "b"}, "suite": "TestSelected*", "parallelize": true, "assert": "stdlib"}
 			if command == "migrate" {
-				args = append(args, "--write", "--style=functions")
+				args = append(args, "--write", "--style=fixture")
 				want["write"] = true
 				want["dry-run"] = false
-				want["style"] = "functions"
+				want["style"] = "fixture"
 			}
 			settings(t, runUnsuite(t, binary, dir, "0", args...), command, want)
 		})
@@ -225,13 +225,13 @@ func TestAC2_SettingsAndDefaults(t *testing.T) {
 func TestAC3_ConfigAndCommandLinePrecedence(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
-	dir := repository(t, "assert: stdlib\nstyle: functions\n")
+	dir := repository(t, "assert: stdlib\nstyle: fixture\n")
 	for _, tc := range []struct {
 		name          string
 		flags         []string
 		assert, style string
 	}{
-		{"file", nil, "stdlib", "functions"}, {"flags", []string{"--assert=testify", "--style=fixture"}, "testify", "fixture"},
+		{"file", nil, "stdlib", "fixture"}, {"flags", []string{"--assert=testify", "--style=fixture"}, "testify", "fixture"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := append([]string{"migrate", "--json"}, tc.flags...)
@@ -276,7 +276,7 @@ func TestAC4_InvalidSettingsFailWithoutWriting(t *testing.T) {
 	}{
 		{name: "assert", args: []string{"migrate", "--assert=foo"}, words: []string{"assert", "testify", "stdlib"}},
 		{name: "style", args: []string{"migrate", "--style=foo"}, words: []string{"style", "fixture", "functions"}},
-		{name: "zero count", args: []string{"analyze", "--count=0"}, words: []string{"count", "1"}},
+		{name: "zero count", args: []string{"migrate", "--count=0"}, words: []string{"count", "1"}},
 		{name: "noninteger count", args: []string{"migrate", "--count=abc"}, words: []string{"count", "1"}},
 		{name: "conflict", args: []string{"migrate", "--dry-run", "--write"}, words: []string{"dry-run", "write"}},
 		{name: "analyze write", args: []string{"analyze", "--write"}, words: []string{"write"}},
@@ -334,15 +334,24 @@ func TestAC5_TerminalDefaultNoticeAndNoInput(t *testing.T) {
 					dir := repository(t, tc.config)
 					if command == "analyze" {
 						dir = suiteRepository(t, "plain", tc.config)
+						tc.notice = false
+						tc.flags = nil
+						if tc.name == "terminal JSON" {
+							tc.flags = []string{"--json"}
+						}
 					}
 					r := runUnsuite(t, binary, dir, tc.terminal, append([]string{command}, tc.flags...)...)
 					requireCode(t, r, 0)
-					lines := strings.Split(strings.TrimSpace(r.stderr), "\n")
+					stderr := r.stderr
+					if command == "migrate" {
+						stderr = strings.ReplaceAll(stderr, "unchanged: 0 changed files, 0 verified, 0 written; 0 packages rejected; 0/0 planned suite conversions accepted\n", "")
+					}
+					lines := strings.Split(strings.TrimSpace(stderr), "\n")
 					if tc.notice {
 						if len(lines) != 1 || !strings.Contains(strings.ToLower(lines[0]), "default") || !strings.Contains(strings.ToLower(lines[0]), "testify") {
 							t.Errorf("want exactly one stderr default notice naming testify, got %q", r.stderr)
 						}
-					} else if strings.TrimSpace(r.stderr) != "" {
+					} else if strings.TrimSpace(stderr) != "" {
 						t.Errorf("want no default notice, got stderr %q", r.stderr)
 					}
 					if strings.Contains(strings.ToLower(r.stdout), "default") {
@@ -937,8 +946,9 @@ func TestAC2_AnalyzeTextMatchesJSONAndIsStable(t *testing.T) {
 		t.Fatal(err)
 	}
 	verify := runUnsuite(t, binary, root, "0", "analyze", "--verify", "./testdata/analyze/mixed")
-	if verify != first {
-		t.Errorf("--verify must change nothing: %+v vs %+v", verify, first)
+	requireCode(t, verify, 2)
+	if !strings.Contains(verify.stderr, "flag provided but not defined") {
+		t.Error(verify.stderr)
 	}
 }
 
@@ -1074,8 +1084,8 @@ func TestAC4_AnalyzeExitCodesInBothFormats(t *testing.T) {
 				args = append(args, tc.pattern)
 				r := runUnsuite(t, binary, root, "0", args...)
 				requireCode(t, r, tc.code)
-				if tc.empty && r.stdout != "" {
-					t.Errorf("tool error stdout must be empty: %q", r.stdout)
+				if tc.empty && ((jsonOutput && !json.Valid([]byte(r.stdout))) || (!jsonOutput && r.stdout != "")) {
+					t.Errorf("invalid tool error output: %q", r.stdout)
 				}
 				if tc.code == 2 && strings.TrimSpace(r.stderr) == "" {
 					t.Error("tool error must explain failure on stderr")

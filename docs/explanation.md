@@ -36,7 +36,7 @@ write       Only with --write, and only packages that passed verify.
 
 Each stage reads the previous stage's value and does not reach back to edit it. The plan is the contract between "what is safe" and "what the file will look like". You can read it with `migrate --json` without writing anything. The schema is [plan-schema.md](plan-schema.md). The analysis document is [rules/schema.md](rules/schema.md).
 
-`analyze` stops after the analyze stage. On that command, `--json` and `--trust` are the flags that change the report. The other flags are parsed and then ignored. `migrate` continues through the rest of the pipeline.
+`analyze` stops after the analyze stage. `--json` selects JSON, `--summary` groups findings, and `--trust` changes call trust. Progress, timings, and timeout are available on both commands. Migration-only flags are rejected by `analyze`. `migrate` continues through the rest of the pipeline.
 
 `"schema": 1` is the current value on both JSON documents. The same inputs produce the same document: suites, findings, plan entries, and diffs are ordered. Positions are `file:line:column`, relative to the working directory, with forward slashes. `migrate --json` records the settings that were actually used, including defaults (`assert` is `testify`, `style` is `fixture`, `count` is `1`, `dry-run` is true until `--write`). An empty `assertions` list is `[]`, with or without `--verify`. `skipped` is omitted when no package was skipped. A real document is in [examples/json.md](examples/json.md).
 
@@ -46,7 +46,7 @@ A suite method calls other methods on the receiver: helpers, `s.Equal`, `s.Requi
 
 The generated fixture is that somewhere. It embeds `*assert.Assertions`, holds `t`, and keeps the fields the suite had, except the embedded `suite.Suite`. Helpers stay methods on the fixture, so call sites change from `s.write(...)` to `f.write(...)` and nowhere else. `SetupTest` becomes the constructor. Cleanup hooks become `t.Cleanup` in registration order, which means they run in reverse: `AfterTest`, then `TearDownTest`, then a per-test `TearDownSuite`.
 
-`--style=functions` would lift those methods out to plain functions. It is parsed, and a run that would change files with that style fails before it writes. The fixture style is the one the rewriter implements.
+`--style=functions` would lift those methods out to plain functions. It is reserved but unimplemented, and every migration requesting it fails before loading packages. The fixture style is the one the rewriter implements.
 
 Assertions stay testify unless you pass `--assert=stdlib`. Mixing the suite rewrite and every `Equal` in one default diff makes the diff harder to review, and some testify helpers do not have a single Go expression with the same result. The stdlib rewriter refuses those and lists them, instead of emitting a check that fails a different set of values. `assert.Nil` on an interface is the usual example: testify treats a typed nil inside the interface as nil, and `== nil` does not. The replacement is an `if` at the call site, so the failure is reported on that line. There is no generated `Equal` method on the fixture.
 

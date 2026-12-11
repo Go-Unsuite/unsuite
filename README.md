@@ -33,7 +33,7 @@ load packages: err: exit status 1: stderr: go: go.mod requires go >= 1.99 (runni
 Flags go before package patterns. The default pattern is `./...`. Nothing is written unless you pass `--write`.
 
 ```sh
-unsuite analyze ./...
+unsuite analyze --summary ./...
 unsuite migrate ./...
 unsuite migrate --write --verify ./...
 ```
@@ -76,6 +76,7 @@ The index is [docs/README.md](docs/README.md). A complete conversion is in [docs
 | [FAQ](docs/faq.md) | Skipped packages, toolchain mismatch, mocks, exit code 1 |
 | [Plan schema](docs/plan-schema.md) | The JSON `migrate` builds before it edits |
 | [Analysis schema](docs/rules/schema.md) | The JSON `analyze --json` prints |
+| [Compact report schema](docs/summary-schema.md) | Grouped findings and explicit outcomes for agents |
 | [Agent snippet](docs/agents.md) | A section to paste into a repository's `AGENTS.md` |
 
 ## Commands

@@ -114,7 +114,7 @@ On `migrate --write`:
 - A `blocks-parallel` finding still allows the suite to convert. The affected test has no `t.Parallel()`. Exit status is 1. [examples/unchanged.md](examples/unchanged.md) shows this for P001 and P013.
 - Kept assertions are still written. Exit status is 1.
 
-Exit 2 is a tool error: bad flags, a pattern that matches nothing, a bad `.unsuite.yaml`, a toolchain newer than the binary, or `--style=functions` when files would have changed. Stderr has the message. No files are written.
+Exit 2 is a tool error: bad flags, a pattern that matches nothing, a bad `.unsuite.yaml`, a toolchain newer than the binary, or `--style=functions`. Stderr has the message. With `--json`, stdout also has an error document. A write failure can leave some files applied; inspect `written` in that error document.
 
 ## Other messages
 
@@ -122,10 +122,10 @@ Exit 2 is a tool error: bad flags, a pattern that matches nothing, a bad `.unsui
 | --- | --- |
 | `flags go before patterns` | Put every flag before the package patterns. `unsuite migrate . --json` exits 2 with `flags go before patterns: "--json"`. |
 | `--dry-run and --write cannot be used together` | Drop one of them. The default is a preview. |
-| `migrate: --style=functions is not implemented yet; no files were changed` | Stay on `fixture`. The same message appears when `.unsuite.yaml` sets `style: functions` and the run would have written files. |
-| `Using default assert=testify` | Printed to stderr when stdout is a terminal, `--assert` was not passed, and `.unsuite.yaml` does not set it. `UNSUITE_TERMINAL=0` suppresses it. |
+| `--style=functions is not implemented; use fixture` | Stay on `fixture`. The same message appears when `.unsuite.yaml` sets `style: functions` including a run with no changes. |
+| `Using default assert=testify` | Printed on `migrate` to stderr when stdout is a terminal, `--assert` was not passed, and `.unsuite.yaml` does not set it. `UNSUITE_TERMINAL=0` suppresses it. |
 | `.unsuite.yaml: duplicate setting "assert"` | A key appears twice. Exit 2. Nothing is written. |
 | `.unsuite.yaml: unrecognized setting "unknown"` | The only keys are `assert` and `style`. Exit 2. |
 | Empty diff and exit 1 | A blocker, an unchanged suite, or a skipped package. Read stderr and, with `--json`, `diagnostics`. |
-| `unchanged package <pkg>: go test failed and the migration broke it` | `--verify` refused to write that package. The lines under it are the `go test` output. |
+| `unchanged package <pkg>: go test failed and the baseline passed` | `--verify` refused to write that package. The lines under it are the `go test` output. |
 | A `flaky` entry, or stderr that names a test and a `-test.shuffle` seed | The package was written. Those tests have no `t.Parallel()`. Replay with the reported seed. [examples/verify.md](examples/verify.md) shows a run. |

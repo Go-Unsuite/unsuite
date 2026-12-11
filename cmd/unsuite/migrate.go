@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 
 // migrateReport is the versioned JSON output of migrate.
 type migrateReport struct {
+	Outcome     migrationOutcome     `json:"outcome"`
 	Schema      int                  `json:"schema"`
 	Settings    options              `json:"settings"`
 	Plan        *plan.Report         `json:"plan"`
@@ -59,7 +61,7 @@ type change struct {
 	Diff    string `json:"diff"`
 }
 
-func migrate(o options, patterns []string) error {
+func migrate(ctx context.Context, o options, patterns []string) error {
 	var suiteFilter *regexp.Regexp
 	if o.Suite != "" {
 		var err error
@@ -67,12 +69,17 @@ func migrate(o options, patterns []string) error {
 			return fmt.Errorf("suite pattern %q: %w", o.Suite, err)
 		}
 	}
-	ctx := context.Background()
-	dir, discovered, analyzed, skipped, err := analyzeDir(ctx, "migrate", patterns, o.Trust)
+	if o.Verify && o.Shuffle == "on" {
+		o.Shuffle = strconv.FormatInt(rand.Int64(), 10)
+	}
+	dir, discovered, analyzed, skipped, err := analyzeDir(ctx, "migrate", patterns, o.Trust, o)
 	if err != nil {
 		return err
 	}
+	progress(o, "Planning migration")
+	done := o.metrics.measure("plan")
 	planned, err := plan.Build(discovered, analyzed)
+	done()
 	if err != nil {
 		return err
 	}
@@ -81,16 +88,14 @@ func migrate(o options, patterns []string) error {
 	if err != nil {
 		return err
 	}
+	progress(o, "Rewriting in memory")
+	done = o.metrics.measure("rewrite")
 	result, err := apply(sources, planned)
+	done()
 	if err != nil {
 		return err
 	}
 	changes := diffs(sources, result.Files)
-	// ponytail: refuse rather than silently emit testify fixtures; lift the
-	// check when the functions style lands.
-	if len(changes) > 0 && o.Style != "fixture" {
-		return fmt.Errorf("migrate: --style=%s is not implemented yet; no files were changed", o.Style)
-	}
 	assertions, err := plainAssertions(ctx, dir, o, sources, result)
 	if err != nil {
 		return err
@@ -99,7 +104,7 @@ func migrate(o options, patterns []string) error {
 	failures := []verify.Failure{}
 	flakes := []flaky{}
 	if o.Verify {
-		if failures, err = verifyChanges(ctx, dir, result.Files, changes, nil, o.Count); err != nil {
+		if failures, err = verifyChanges(ctx, dir, result.Files, changes, nil, o); err != nil {
 			return err
 		}
 		// A test that fails only once parallelized loses t.Parallel(), and its
@@ -123,14 +128,17 @@ func migrate(o options, patterns []string) error {
 		// other too (for example through shared files), so every test this run
 		// made parallel there goes back to sequential for a last try.
 		for round := 0; len(retry) > 0; round++ {
-			if result, err = apply(sources, planned); err != nil {
+			done = o.metrics.measure("rewrite")
+			result, err = apply(sources, planned)
+			done()
+			if err != nil {
 				return err
 			}
 			if assertions, err = plainAssertions(ctx, dir, o, sources, result); err != nil {
 				return err
 			}
 			changes = diffs(sources, result.Files)
-			again, err := verifyChanges(ctx, dir, result.Files, changes, retry, o.Count)
+			again, err := verifyChanges(ctx, dir, result.Files, changes, retry, o)
 			if err != nil {
 				return err
 			}
@@ -177,17 +185,33 @@ func migrate(o options, patterns []string) error {
 		}
 		assertions = left
 	}
-	if o.Write {
-		if _, err := writeSources(dir, sources, result.Files, changes); err != nil {
+	if o.Write && len(changes) > 0 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		progress(o, "Writing replacements")
+		done = o.metrics.measure("write")
+		_, err = writeSources(ctx, dir, sources, result.Files, changes)
+		done()
+		if err != nil {
 			return err
 		}
 	}
-	describe(changes, sources, result.Files)
-	if o.JSON {
-		err = json.NewEncoder(os.Stdout).Encode(migrateReport{Schema: 1, Settings: o, Plan: planned, Diagnostics: result.Diagnostics, Verification: failures, Flaky: flakes, Changes: changes, Assertions: assertions, Skipped: skipped})
+	outcome := migrationResult(o, changes, failures)
+	countConversions(&outcome, planned)
+	if o.Summary {
+		err = printMigrationSummary(o, analyzed, result.Diagnostics, failures, flakes, assertions, skipped, outcome)
 	} else {
-		err = printMigration(o, changes, result.Diagnostics, failures, flakes, assertions)
-		noteSkipped(skipped)
+		describe(changes, sources, result.Files)
+		if o.JSON {
+			err = json.NewEncoder(os.Stdout).Encode(migrateReport{Schema: 1, Settings: o, Plan: planned, Diagnostics: result.Diagnostics, Verification: failures, Flaky: flakes, Changes: changes, Assertions: assertions, Skipped: skipped, Outcome: outcome})
+		} else {
+			err = printMigration(o, changes, result.Diagnostics, failures, flakes, assertions)
+			noteSkipped(skipped)
+		}
+	}
+	if !o.JSON && !o.Summary {
+		printOutcome(outcome)
 	}
 	if err != nil {
 		return err
@@ -201,6 +225,8 @@ func migrate(o options, patterns []string) error {
 // plainAssertions rewrites, with --assert=stdlib, the testify assertions of
 // every test file result changed, and returns the ones it left unchanged.
 func plainAssertions(ctx context.Context, dir string, o options, sources map[string][]byte, result *rewrite.Result) ([]stdlib.Finding, error) {
+	done := o.metrics.measure("assertions")
+	defer done()
 	if o.Assert != "stdlib" {
 		return []stdlib.Finding{}, nil
 	}
@@ -258,14 +284,16 @@ func apply(sources map[string][]byte, planned *plan.Report) (*rewrite.Result, er
 
 // verifyChanges verifies the changed files, limited to the packages in only
 // when it is not nil.
-func verifyChanges(ctx context.Context, dir string, rewritten map[string][]byte, changes []change, only map[string]flaky, count int) ([]verify.Failure, error) {
+func verifyChanges(ctx context.Context, dir string, rewritten map[string][]byte, changes []change, only map[string]flaky, o options) ([]verify.Failure, error) {
 	files := map[string][]byte{}
 	for _, c := range changes {
 		if _, ok := only[path.Dir(c.Path)]; only == nil || ok {
 			files[c.Path] = rewritten[c.Path]
 		}
 	}
-	return verify.Packages(ctx, dir, files, count)
+	done := o.metrics.measure("verify")
+	defer done()
+	return verify.PackagesWithOptions(ctx, dir, files, verify.Options{Count: o.Count, Jobs: o.Jobs, Seed: o.Shuffle, Progress: func(pkg, step string) { progress(o, "Verifying "+pkg+": "+step) }})
 }
 
 var (

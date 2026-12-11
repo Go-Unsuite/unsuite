@@ -103,7 +103,7 @@ A package that does not load is a top-level `skipped` entry, and the status is 1
 unsuite migrate --json .
 ```
 
-Exit status 0. The document has `schema`, `settings`, `plan`, `diagnostics`, `verification`, `flaky`, `changes`, and `assertions`. `skipped` is omitted when nothing was skipped. These fields are the ones a script checks first, pretty-printed from that run. `plan` and `changes` are omitted here.
+Exit status 0. The document has `schema`, `settings`, `plan`, `diagnostics`, `verification`, `flaky`, `changes`, `assertions`, and `outcome`. The excerpt below predates the additive `outcome` and telemetry settings fields; see the [CLI reference](../cli.md) for those fields. `skipped` is omitted when nothing was skipped. These fields are the ones a script checks first, pretty-printed from that run. `plan` and `changes` are omitted here.
 
 ```json
 {
@@ -184,4 +184,6 @@ An empty `assertions` list is `[]` with or without `--verify`. The document abov
 | `assertions` | `--assert=stdlib` left a call as testify. Each entry has `position`, `assertion`, and `reason` | [stdlib-assertions.md](stdlib-assertions.md) |
 | `skipped` | A matched package did not load. Omitted when empty | [faq.md](../faq.md) |
 
-Exit status is still 1 when any of those is non-empty, or when analysis has an `error` or `blocks-parallel` finding. The JSON is on stdout either way. Exit 2 means the command failed before it could print a document. The message is on stderr.
+Exit status is still 1 when any of those is non-empty, or when analysis has an `error` or `blocks-parallel` finding. The JSON is on stdout either way. Exit 2 prints an error document on stdout with `format: "error"`, `code`, `message`, and any paths already `written`. The message is also on stderr.
+
+Use `--json --summary` for grouped findings, explicit effects, and concise outcomes; the shape is in [summary-schema.md](../summary-schema.md).

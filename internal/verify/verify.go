@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"time"
 )
 
 // Failure is a package whose rewritten files did not pass verification.
@@ -32,9 +33,10 @@ type Failure struct {
 // Options controls verification. Jobs defaults to one; Seed defaults to a
 // random seed shared by rewritten and baseline tests.
 type Options struct {
-	Count    int
-	Jobs     int
-	Seed     string
+	Count int
+	Jobs  int
+	Seed  string
+	// Progress can be called concurrently when Jobs is greater than one.
 	Progress func(pkg, step string)
 }
 
@@ -109,11 +111,12 @@ func PackagesWithOptions(ctx context.Context, root string, files map[string][]by
 			}
 		})
 	}
+dispatch:
 	for i := range packages {
 		select {
 		case jobs <- i:
 		case <-ctx.Done():
-			break
+			break dispatch
 		}
 	}
 	close(jobs)
@@ -165,6 +168,8 @@ func checkPackage(ctx context.Context, root, overlayFile, pkg string, options Op
 func run(ctx context.Context, dir string, args []string) (string, error) {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
+	cmd.WaitDelay = time.Second
+	prepareCommand(cmd)
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }

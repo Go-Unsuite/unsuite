@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -36,7 +37,7 @@ func TestWriteSourcesRefusesChangedAndSymlinkTargets(t *testing.T) {
 				}
 			}
 			before := snapshot(t, root)
-			written, err := writeSources(root, sources, map[string][]byte{"a_test.go": []byte("after")}, []change{{Path: "a_test.go"}})
+			written, err := writeSources(context.Background(), root, sources, map[string][]byte{"a_test.go": []byte("after")}, []change{{Path: "a_test.go"}})
 			var failed *writeError
 			if !errors.As(err, &failed) || len(written) != 0 {
 				t.Fatalf("written=%v err=%v", written, err)
@@ -63,7 +64,7 @@ func TestWriteSourcesStagesAllFilesBeforeWriting(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "a"), []byte("before"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := writeSources(root, map[string][]byte{"a": []byte("before")}, map[string][]byte{"a": []byte("after"), "missing/b": []byte("new")}, []change{{Path: "a"}, {Path: "missing/b", Created: true}})
+	_, err := writeSources(context.Background(), root, map[string][]byte{"a": []byte("before")}, map[string][]byte{"a": []byte("after"), "missing/b": []byte("new")}, []change{{Path: "a"}, {Path: "missing/b", Created: true}})
 	if err == nil {
 		t.Fatal("expected staging failure")
 	}
@@ -74,5 +75,36 @@ func TestWriteSourcesStagesAllFilesBeforeWriting(t *testing.T) {
 	entries, err := os.ReadDir(root)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("staging files leaked: %v %v", entries, err)
+	}
+}
+
+func TestMigratePreservesEditsMadeDuringVerification(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, rewardsSample)
+	target := filepath.Join(dir, "rewards_test.go")
+	const input = `package sample
+import (
+ "os"
+ "testing"
+ "github.com/stretchr/testify/suite"
+)
+type EditSuite struct { suite.Suite }
+func (s *EditSuite) TestEdit() {
+ if err := os.WriteFile(os.Getenv("UNSUITE_EDIT_FILE"), []byte("package sample\n// user edit\n"), 0600); err != nil { s.T().Fatal(err) }
+}
+func TestEdit(t *testing.T) { suite.Run(t, new(EditSuite)) }
+`
+	if err := os.WriteFile(target, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := runUnsuiteEnv(t, binary, dir, "0", []string{"UNSUITE_EDIT_FILE=" + target}, "migrate", "--json", "--write", "--verify", "--shuffle=37")
+	requireCode(t, r, 2)
+	if !strings.Contains(r.stdout, "source changed since analysis") || !strings.Contains(r.stdout, `"written":[]`) {
+		t.Errorf("missing write conflict report: %+v", r)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "package sample\n// user edit\n" {
+		t.Fatalf("user edit lost: %q, %v", data, err)
 	}
 }

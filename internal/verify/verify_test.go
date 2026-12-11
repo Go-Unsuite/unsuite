@@ -2,12 +2,14 @@ package verify_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/mchau/unsuite/internal/testutil" // accepts the repository-wide -update flag
 	"github.com/mchau/unsuite/internal/verify"
@@ -88,6 +90,51 @@ func TestInvalidOptions(t *testing.T) {
 	for _, options := range []verify.Options{{Count: 0}, {Count: 1, Jobs: -1}, {Count: 1, Seed: "on"}} {
 		if _, err := verify.PackagesWithOptions(context.Background(), t.TempDir(), nil, options); err == nil {
 			t.Errorf("accepted %+v", options)
+		}
+	}
+}
+
+func TestCancellationStopsRunningVerification(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	marker := filepath.Join(root, "started")
+	input := []byte(fmt.Sprintf(`package cancel
+import ("os"; "testing"; "time")
+func TestWait(t *testing.T) { if err:=os.WriteFile(%q, []byte("started"), 0600); err!=nil { t.Fatal(err) }; time.Sleep(time.Hour) }
+`, marker))
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test/cancel\n\ngo 1.26\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a_test.go"), input, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { _, err := verify.Packages(ctx, root, map[string][]byte{"a_test.go": input}, 1); result <- err }()
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case err := <-result:
+			t.Fatalf("verification exited before cancellation: %v", err)
+		case <-deadline.C:
+			t.Fatal("test process did not start")
+		case <-ticker.C:
+			if _, err := os.Stat(marker); err == nil {
+				cancel()
+				select {
+				case err := <-result:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("unexpected cancellation: %v", err)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("verification did not stop")
+				}
+				return
+			}
 		}
 	}
 }

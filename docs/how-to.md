@@ -115,7 +115,7 @@ The pass reports P001, P002, P004, and P006 through P013. Suite-conversion rules
 
 ## How to migrate with an agent
 
-Paste [agents.md](agents.md) into the target repository's `AGENTS.md`. The loop is analyze, apply `suggested_fix`, analyze again, preview with `--json --verify`, then `--write --verify`. The agent should not add `t.Parallel()` by hand to a test the report marks unsafe.
+Paste [agents.md](agents.md) into the target repository's `AGENTS.md`. The loop is analyze, apply `suggested_fix`, analyze again, start with `--json --summary`, preview with `--json --verify`, then `--write --verify`. The agent should not add `t.Parallel()` by hand to a test the report marks unsafe.
 
 ## Troubleshooting
 
@@ -123,7 +123,7 @@ Paste [agents.md](agents.md) into the target repository's `AGENTS.md`. The loop 
 | --- | --- |
 | `flags go before patterns` | Put every flag before the package patterns. |
 | `--dry-run and --write cannot be used together` | Drop one of them. The default is a preview. |
-| `--style=functions is not implemented yet` | Stay on `fixture`, or set `style: fixture` in `.unsuite.yaml`. No files were written. |
+| `--style=functions is not implemented; use fixture` | Stay on `fixture`, or set `style: fixture` in `.unsuite.yaml`. No files were written. |
 | `this module builds with go1.x, but unsuite was built with go1.y` | Rebuild unsuite with the module's toolchain or a newer one. See below. |
 | `skipped package` on stderr | That package does not type-check. Other packages were still processed. Fix the load error or narrow the pattern. |
 | Exit 1 and a suite in `diagnostics` | Read `reasons`. A `report` rule wants a source edit. `collision` means a generated name is already taken. `base` means a suite that embeds this one, or that this one embeds, stayed unchanged. |

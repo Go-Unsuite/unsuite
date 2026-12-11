@@ -59,7 +59,7 @@ Exit status is 1 if any finding has severity `error` or `blocks-parallel`,
 0 otherwise, and 2 for a tool error. A report finding leaves the affected
 construct unchanged. Analysis never modifies source files. Static analysis can
 miss problems hidden behind interfaces and reflection; `--verify` is the
-backstop. In this version the flag is accepted without additional behavior.
+backstop. `analyze --verify` is rejected; use `migrate --verify` to verify an overlay.
 
 The separate rewrite planning schema is described in
 [plan-schema.md](../plan-schema.md). Planning consumes analysis without changing
@@ -72,3 +72,7 @@ checks have severity `warning` and leave eligibility unchanged. Findings
 outside tests are attributed to callers where available; otherwise they do
 not change any test's eligibility. P012 remains active and takes precedence
 over parallelglobal only for the same write at the same source position.
+
+`--summary` selects the separate [compact schema](../summary-schema.md).
+With `--json`, tool errors use the error document described in the
+[CLI reference](../cli.md#reporting-and-write-safety).

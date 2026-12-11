@@ -36,6 +36,7 @@ unsuite rewrites testify suites into plain Go tests and adds `t.Parallel()` only
 | --- | --- |
 | [Plan schema](plan-schema.md) | The JSON plan `migrate` builds before it edits |
 | [Analysis schema](rules/schema.md) | The JSON `analyze --json` prints |
+| [Compact report schema](summary-schema.md) | Grouped findings, identities, effects, and migration outcomes |
 | [Agent snippet](agents.md) | A section to paste into a repository's `AGENTS.md` |
 | [Benchmark corpus](../bench/README.md) | Pinned repositories and how to reproduce the numbers |
 

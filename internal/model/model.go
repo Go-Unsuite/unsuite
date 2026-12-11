@@ -48,6 +48,7 @@ type Report struct {
 // Finding is a diagnostic in schema 1 of the analyze report. Changes to its
 // serialized shape require a schema version bump.
 type Finding struct {
+	Package      string   `json:"-"`
 	RuleID       string   `json:"rule_id"`
 	Severity     string   `json:"severity"`
 	Suite        string   `json:"suite"`

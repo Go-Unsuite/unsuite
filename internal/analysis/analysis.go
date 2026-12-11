@@ -106,7 +106,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 		if id == "R005" {
 			reportedMocks[key(currentPackage, suite, test)] = true
 		}
-		r.Findings = append(r.Findings, model.Finding{RuleID: id, Severity: severity, Suite: suite, Test: test, Position: pos, Reason: reason, SuggestedFix: fix, RuleURL: "docs/rules/" + id + ".md"})
+		r.Findings = append(r.Findings, model.Finding{Package: currentPackage, RuleID: id, Severity: severity, Suite: suite, Test: test, Position: pos, Reason: reason, SuggestedFix: fix, RuleURL: "docs/rules/" + id + ".md"})
 	}
 	for _, s := range discovered.Suites {
 		result := Suite{Suite: s, Convertible: true, Tests: []Method{}}
@@ -501,7 +501,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 				currentPackage = subject.pkg
 				if subject.suite == "" && subject.test == "" {
 					// Uncalled helpers and package declarations have no eligibility subject.
-					r.Findings = append(r.Findings, model.Finding{RuleID: id, Severity: severity, Position: pos, Reason: diagnostic.Message, SuggestedFix: "Follow the upstream analyzer's recommendation.", RuleURL: url})
+					r.Findings = append(r.Findings, model.Finding{Package: currentPackage, RuleID: id, Severity: severity, Position: pos, Reason: diagnostic.Message, SuggestedFix: "Follow the upstream analyzer's recommendation.", RuleURL: url})
 					continue
 				}
 				add(id, severity, subject.suite, subject.test, pos, diagnostic.Message, "Follow the upstream analyzer's recommendation.")
@@ -547,7 +547,10 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 		if a.Test != b.Test {
 			return a.Test < b.Test
 		}
-		return a.Reason < b.Reason
+		if a.Reason != b.Reason {
+			return a.Reason < b.Reason
+		}
+		return a.Package < b.Package
 	})
 	// A helper may be reached by several paths. Emit each diagnostic once per subject.
 	unique := r.Findings[:0]

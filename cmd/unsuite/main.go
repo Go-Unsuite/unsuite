@@ -8,9 +8,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/mchau/unsuite/internal/analysis"
 	"github.com/mchau/unsuite/internal/load"
@@ -18,6 +23,13 @@ import (
 )
 
 type options struct {
+	Summary     bool          `json:"summary"`
+	Jobs        int           `json:"jobs"`
+	Shuffle     string        `json:"shuffle"`
+	Timeout     time.Duration `json:"timeout"`
+	Progress    bool          `json:"progress"`
+	Timings     bool          `json:"timings"`
+	metrics     timings
 	Command     string   `json:"command"`
 	DryRun      bool     `json:"dry-run"`
 	Write       bool     `json:"write"`
@@ -32,6 +44,18 @@ type options struct {
 }
 
 const usage = "Usage: unsuite <analyze|migrate> [settings] [packages]\n"
+const help = usage + `
+Analyze testify suites and migrate them to plain, parallel-safe Go tests.
+Package patterns default to ./...; flags go before patterns.
+
+Examples:
+  unsuite analyze --summary ./...
+  unsuite analyze --json --summary ./...
+  unsuite migrate ./...
+  unsuite migrate --write --verify --progress ./...
+
+Use unsuite <command> --help for flags, or unsuite --version for build details.
+`
 
 var errBlockers = errors.New("analysis has blockers")
 
@@ -39,46 +63,73 @@ func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprint(os.Stdout, usage)
+		fmt.Fprint(os.Stdout, help)
+		return 0
+	}
+	if len(args) == 1 && args[0] == "--version" {
+		version := "devel"
+		revision := "unknown"
+		if info, ok := debug.ReadBuildInfo(); ok {
+			if info.Main.Version != "" {
+				version = info.Main.Version
+			}
+			for _, setting := range info.Settings {
+				if setting.Key == "vcs.revision" {
+					revision = setting.Value
+				}
+				if setting.Key == "vcs.modified" && setting.Value == "true" {
+					revision += "+dirty"
+				}
+			}
+		}
+		fmt.Fprintf(os.Stdout, "unsuite %s (%s; %s)\n", version, runtime.Version(), revision)
 		return 0
 	}
 	if len(args) == 0 || (args[0] != "analyze" && args[0] != "migrate") {
-		fmt.Fprint(os.Stderr, usage)
+		reportError(args, fmt.Errorf("expected analyze or migrate"))
+		fmt.Fprint(os.Stderr, help)
 		return 2
 	}
 	if err := execute(args); err != nil {
 		if errors.Is(err, errBlockers) {
 			return 1
 		}
-		fmt.Fprintln(os.Stderr, err)
+		reportError(args, err)
 		return 2
 	}
 	return 0
 }
 
 func execute(args []string) error {
-	o := options{Command: args[0], Count: 1, Assert: "testify", Style: "fixture", Trust: []string{}}
+	o := options{Command: args[0], Count: 1, Jobs: 1, Shuffle: "on", Assert: "testify", Style: "fixture", Trust: []string{}}
 	f := flag.NewFlagSet(o.Command, flag.ContinueOnError)
 	f.SetOutput(os.Stderr)
 	f.Usage = func() { fmt.Fprint(os.Stderr, usage); f.PrintDefaults() }
 	f.BoolVar(&o.JSON, "json", false, "print JSON")
-	f.BoolVar(&o.Verify, "verify", false, "verify results")
-	f.Func("count", "whole number 1 or more", func(value string) error {
-		n, err := strconv.Atoi(value)
-		if err != nil || n < 1 {
-			return fmt.Errorf("count must be a whole number 1 or more")
-		}
-		o.Count = n
-		return nil
-	})
+	f.BoolVar(&o.Summary, "summary", false, "group findings and print concise outcomes (omit diffs and discovery details)")
+	f.BoolVar(&o.Progress, "progress", false, "print phase and verification progress on stderr")
+	f.BoolVar(&o.Timings, "timings", false, "print stage_seconds JSON on stderr")
+	f.DurationVar(&o.Timeout, "timeout", 0, "overall time limit, for example 5m (0 means no limit)")
 	f.Func("trust", "trusted package (repeatable)", func(value string) error { o.Trust = append(o.Trust, value); return nil })
-	f.StringVar(&o.Suite, "suite", "", "suite pattern")
-	f.BoolVar(&o.Parallelize, "parallelize", false, "add t.Parallel() to safe ordinary tests and their subtests")
-	f.StringVar(&o.Assert, "assert", o.Assert, "testify or stdlib")
 	if o.Command == "migrate" {
+		f.BoolVar(&o.Verify, "verify", false, "migrate only: verify results")
+		f.Func("count", "whole number 1 or more", func(value string) error {
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 {
+				return fmt.Errorf("count must be a whole number 1 or more")
+			}
+			o.Count = n
+			return nil
+		})
+		f.StringVar(&o.Suite, "suite", "", "suite pattern")
+		f.BoolVar(&o.Parallelize, "parallelize", false, "add t.Parallel() to safe ordinary tests and their subtests")
+		f.StringVar(&o.Assert, "assert", o.Assert, "testify or stdlib")
+
 		f.BoolVar(&o.DryRun, "dry-run", true, "preview migration")
 		f.BoolVar(&o.Write, "write", false, "request migration writes")
-		f.StringVar(&o.Style, "style", o.Style, "fixture or functions")
+		f.StringVar(&o.Style, "style", o.Style, "fixture (only supported style)")
+		f.IntVar(&o.Jobs, "jobs", 1, "maximum packages verified concurrently; requires --verify")
+		f.StringVar(&o.Shuffle, "shuffle", "on", "shuffle seed or on; requires --verify")
 	}
 	if err := f.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -93,6 +144,24 @@ func execute(args []string) error {
 	}
 	given := map[string]bool{}
 	f.Visit(func(value *flag.Flag) { given[value.Name] = true })
+	if o.Timeout < 0 {
+		return fmt.Errorf("--timeout must not be negative")
+	}
+	if o.Jobs < 1 {
+		return fmt.Errorf("--jobs must be at least 1")
+	}
+	if o.Shuffle != "on" {
+		if _, err := strconv.ParseInt(o.Shuffle, 10, 64); err != nil {
+			return fmt.Errorf("--shuffle must be on or an integer seed")
+		}
+	}
+	if !o.Verify {
+		for _, name := range []string{"count", "jobs", "shuffle"} {
+			if given[name] {
+				return fmt.Errorf("--%s requires --verify", name)
+			}
+		}
+	}
 	if given["write"] && given["dry-run"] {
 		return fmt.Errorf("--dry-run and --write cannot be used together")
 	}
@@ -118,16 +187,32 @@ func execute(args []string) error {
 	if err := validate("style", o.Style); err != nil {
 		return err
 	}
-	if !given["assert"] && config["assert"] == "" && terminal() {
+	if o.Command == "migrate" && o.Style != "fixture" {
+		return fmt.Errorf("--style=%s is not implemented; use fixture", o.Style)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if o.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, o.Timeout)
+		defer cancel()
+	}
+	if o.Timings {
+		o.metrics = timings{}
+		defer func() { _ = json.NewEncoder(os.Stderr).Encode(map[string]any{"stage_seconds": o.metrics}) }()
+	}
+	if o.Command == "migrate" && !given["assert"] && config["assert"] == "" && terminal() {
 		fmt.Fprintln(os.Stderr, "Using default assert=testify")
 	}
 	if o.Command == "analyze" {
-		_, _, result, skipped, err := analyzeDir(context.Background(), "analyze", f.Args(), o.Trust)
+		_, _, result, skipped, err := analyzeDir(ctx, "analyze", f.Args(), o.Trust, o)
 		if err != nil {
 			return err
 		}
 		result.Skipped = skipped
-		if o.JSON {
+		if o.Summary {
+			err = printAnalysisSummary(o, result)
+		} else if o.JSON {
 			err = json.NewEncoder(os.Stdout).Encode(result)
 		} else {
 			err = printReport(result)
@@ -141,7 +226,7 @@ func execute(args []string) error {
 		}
 		return nil
 	}
-	return migrate(o, f.Args())
+	return migrate(ctx, o, f.Args())
 }
 
 // noteSkipped tells, on stderr, which packages were left out and why.
@@ -296,18 +381,31 @@ func terminal() bool {
 
 // analyzeDir loads, discovers and analyzes patterns in the working directory,
 // the first stages both commands share.
-func analyzeDir(ctx context.Context, command string, patterns, trust []string) (string, *model.Report, *analysis.Report, []load.Skipped, error) {
+func analyzeDir(ctx context.Context, command string, patterns, trust []string, o options) (string, *model.Report, *analysis.Report, []load.Skipped, error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", nil, nil, nil, fmt.Errorf("%s: working directory: %w", command, err)
 	}
+	progress(o, "Loading packages")
+	done := o.metrics.measure("load")
 	packages, skipped, err := load.Packages(ctx, dir, patterns)
+	done()
 	if err != nil {
 		return "", nil, nil, nil, err
 	}
+	progress(o, "Discovering suites and tests")
+	done = o.metrics.measure("discover")
 	discovered, err := model.Discover(packages, dir)
+	done()
 	if err != nil {
 		return "", nil, nil, nil, err
 	}
-	return dir, discovered, analysis.AnalyzeWithOptions(discovered, analysis.Options{Trust: trust, Dir: dir, Context: ctx}), skipped, nil
+	progress(o, "Analyzing safety")
+	done = o.metrics.measure("analyze")
+	analyzed := analysis.AnalyzeWithOptions(discovered, analysis.Options{Trust: trust, Dir: dir, Context: ctx})
+	done()
+	if ctx.Err() != nil {
+		return "", nil, nil, nil, ctx.Err()
+	}
+	return dir, discovered, analyzed, skipped, nil
 }

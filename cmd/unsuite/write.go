@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,7 +21,7 @@ func (e *writeError) Unwrap() error { return e.Err }
 
 // writeSources stages every replacement before changing any target. Each rename
 // is atomic; a multi-file migration is not a filesystem transaction.
-func writeSources(root string, sources, files map[string][]byte, changes []change) (written []string, err error) {
+func writeSources(ctx context.Context, root string, sources, files map[string][]byte, changes []change) (written []string, err error) {
 	written = []string{}
 	defer func() {
 		if err != nil {
@@ -55,6 +56,9 @@ func writeSources(root string, sources, files map[string][]byte, changes []chang
 	}
 	sort.Strings(names)
 	for _, name := range names {
+		if ctx.Err() != nil {
+			return written, ctx.Err()
+		}
 		if err := check(name); err != nil {
 			return written, err
 		}
@@ -66,6 +70,9 @@ func writeSources(root string, sources, files map[string][]byte, changes []chang
 		}
 	}()
 	for _, c := range changes {
+		if ctx.Err() != nil {
+			return written, ctx.Err()
+		}
 		if err := check(c.Path); err != nil {
 			return written, err
 		}
@@ -99,6 +106,9 @@ func writeSources(root string, sources, files map[string][]byte, changes []chang
 		}
 	}
 	for _, c := range changes {
+		if ctx.Err() != nil {
+			return written, ctx.Err()
+		}
 		if err := check(c.Path); err != nil {
 			return written, err
 		}

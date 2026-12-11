@@ -129,7 +129,7 @@ unsuite migrate --verify ./ordered
 Exit status 1. Stdout was empty. Stderr:
 
 ```text
-unchanged package ordered: go test failed and the migration broke it
+unchanged package ordered: go test failed and the baseline passed
   -test.shuffle 1796832486374592000
   --- FAIL: TestSequence_Second (0.00s)
       sequence_test.go:36: 
