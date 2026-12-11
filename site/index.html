@@ -10,14 +10,14 @@
   <meta property="og:description" content="Each test gets its own fixture. t.Parallel is added only where the safety rules allow it.">
   <meta property="og:url" content="https://unsuite.dev/">
   <meta property="og:type" content="website">
-  <meta name="theme-color" content="#121410">
+  <meta name="theme-color" content="#f6f3eb">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&amp;family=IBM+Plex+Mono:wght@400;500&amp;family=Instrument+Sans:wght@400;500;600&amp;display=swap">
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body class="home">
   <a class="skip" href="#content">Skip to content</a>
   <header class="top">
     <div class="wrap">
@@ -41,25 +41,36 @@
     <div class="wrap">
       <div class="hero">
         <div class="hero-copy">
-          <h1>Each test gets its own fixture.</h1>
-          <p class="lede">testify runs every suite method on one shared struct, so those tests cannot use <code>t.Parallel</code>. unsuite rewrites them into plain Go tests, keeps the setup and helpers you wrote, and adds <code>t.Parallel</code> only where the safety rules allow it.</p>
-          <p class="note">Nothing is written unless you pass <code>--write</code>.</p>
+          <p class="kicker">A migration tool for Go</p>
+          <h1>Break up<br>the <span>suite.</span></h1>
+          <p class="lede">Turn testify suites into plain Go tests. Keep your setup and helpers, give each test its own fixture, and run tests in parallel where it’s safe.</p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="#convert">See the rewrite <span aria-hidden="true">↓</span></a>
+            <a class="button button-text" href="/docs/tutorial/">Read the guide <span aria-hidden="true">↗</span></a>
+          </div>
+          <p class="note">Preview first. Write only with <code>--write</code>.</p>
         </div>
         <div class="hero-install">
-          <p class="kicker" id="install-label">Install</p>
+          <p class="kicker" id="install-label">01 / Install</p>
           <pre class="install" tabindex="0" aria-labelledby="install-label"><code>go install <wbr>github.com/mchau/unsuite<wbr>/cmd/unsuite@latest</code></pre>
-          <p class="note">The <code>go</code> command must be at least as new as the language version of the module you point it at. This repository builds with Go 1.26.</p>
+          <p class="note">Build with a Go toolchain at least as new as your target module.</p>
+          <div class="preview-step">
+            <p class="kicker">02 / Preview</p>
+            <code>unsuite migrate ./...</code>
+            <p class="note">Read the diff before anything changes.</p>
+          </div>
         </div>
       </div>
 
       <section id="convert">
-        <h2>A suite, rewritten</h2>
+        <p class="section-label">01 / The transformation</p>
+        <h2>Same tests. Their own space.</h2>
         <p class="prose">This is the rewards package from the repository, as <code>migrate --write</code> leaves it. Without <code>--write</code>, migrate prints a diff and leaves the tree alone. Comments stay on the lines they described. The <a href="#suite-run">suite entry point</a> becomes <a href="#parallel-test">TestRewards_GrantsReward</a>. The walkthrough of this file is the <a href="/docs/tutorial/">tutorial</a>.</p>
         <div class="compare">
           <figure class="listing">
             <figcaption>
               <span>Before</span>
-              <a href="https://github.com/mchau/unsuite/blob/main/testdata/rewrite/rewards/before/rewards_test.go">testdata/rewrite/rewards/before/rewards_test.go</a>
+              <a href="https://github.com/mchau/unsuite/blob/main/testdata/rewrite/rewards/before/rewards_test.go" title="testdata/rewrite/rewards/before/rewards_test.go">rewards_test.go ↗</a>
             </figcaption>
             <pre tabindex="0" aria-label="Rewards suite before migrate"><code>
 <span class="line"><span class="kw">package</span> rewards</span>
@@ -117,7 +128,7 @@
           <figure class="listing after">
             <figcaption>
               <span>After</span>
-              <a href="https://github.com/mchau/unsuite/blob/main/testdata/rewrite/rewards/after/rewards_test.go">testdata/rewrite/rewards/after/rewards_test.go</a>
+              <a href="https://github.com/mchau/unsuite/blob/main/testdata/rewrite/rewards/after/rewards_test.go" title="testdata/rewrite/rewards/after/rewards_test.go">rewards_test.go ↗</a>
             </figcaption>
             <pre tabindex="0" aria-label="Rewards suite after migrate"><code>
 <span class="line"><span class="kw">package</span> rewards</span>
@@ -186,7 +197,8 @@
       </section>
 
       <section id="commands">
-        <h2>Three commands</h2>
+        <p class="section-label">02 / The workflow</p>
+        <h2>Inspect. Preview. Apply.</h2>
         <p class="prose">Flags go before package patterns. The default pattern is <code>./...</code>.</p>
         <dl class="commands">
           <div>
@@ -206,7 +218,8 @@
       </section>
 
       <section id="limits">
-        <h2>Limits</h2>
+        <p class="section-label">03 / The guardrails</p>
+        <h2>Parallel when it’s safe.</h2>
         <ul class="limits">
           <li>Changing the process environment or the working directory keeps the test sequential.</li>
           <li>Writing a package variable keeps the test sequential.</li>

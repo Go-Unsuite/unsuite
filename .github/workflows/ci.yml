@@ -24,7 +24,7 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l $(git ls-files '*.go' | grep -v '^testdata/'))"
       - name: documentation navigation
-        run: node --test tests/site-navigation.test.cjs
+        run: node --test tests/*.test.cjs
       - name: benchmark harness
         run: python3 -m unittest discover -s bench -p '*_test.py'
       - run: go vet ./...

@@ -32,6 +32,7 @@ func TestSiteNavigationAndOutline(t *testing.T) {
 	}
 	files := map[string]string{
 		"site/index.html":    "<!doctype html><title>Home</title><link rel=\"stylesheet\" href=\"/styles.css\">",
+		"site/favicon.svg":   `<svg xmlns="http://www.w3.org/2000/svg"></svg>`,
 		"site/docs.js":       "// navigation asset\n",
 		"site/styles.css":    "/* styles */\n",
 		"docs/README.md":     "# Manual\n\n[Rules](rules/P007.md)\n",
@@ -67,6 +68,7 @@ func TestSiteNavigationAndOutline(t *testing.T) {
 		`href="/docs/rules/P007/" aria-current="page"`,
 		`<span class="doc-rule-code">P007</span>`,
 		fmt.Sprintf(`<script src="/docs.js?v=%x"></script>`, sha256.Sum256([]byte(files["site/docs.js"]))),
+		fmt.Sprintf(`href="/favicon.svg?v=%x"`, sha256.Sum256([]byte(files["site/favicon.svg"]))),
 		`id="what-to-change"`, `href="#what-to-change"`,
 		`id="what-to-change-1"`, `href="#what-to-change-1"`,
 		`href="#helpers" class="doc-outline-child"`,

@@ -239,10 +239,10 @@ func build(root fs.FS, out, base string) error {
 	return discovery(out, base, pages)
 }
 
-// Fingerprint asset URLs so new HTML does not reuse stale cached CSS or scripts.
+// Fingerprint asset URLs so new HTML does not reuse stale cached assets.
 func versionAssets(out string) error {
 	var pairs []string
-	for _, name := range []string{"styles.css", "docs.js"} {
+	for _, name := range []string{"styles.css", "docs.js", "favicon.svg"} {
 		data, err := os.ReadFile(filepath.Join(out, name))
 		if err != nil {
 			return err
@@ -482,11 +482,11 @@ var layout = template.Must(template.New("page").Funcs(template.FuncMap{
   <meta property="og:description" content="{{.Page.Description}}">
   <meta property="og:url" content="{{.Base}}{{.Page.URL}}">
   <meta property="og:type" content="article">
-  <meta name="theme-color" content="#121410">
+  <meta name="theme-color" content="#f6f3eb">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&amp;family=IBM+Plex+Mono:wght@400;500&amp;family=Instrument+Sans:wght@400;500;600&amp;display=swap">
   <link rel="stylesheet" href="/styles.css">
   <link rel="preload" as="script" href="/docs.js">
 </head>
