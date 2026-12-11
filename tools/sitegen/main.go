@@ -10,6 +10,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/xml"
 	"errors"
 	"flag"
@@ -36,13 +37,57 @@ import (
 const repo = "https://github.com/mchau/unsuite"
 
 type page struct {
-	Source      string // slash path from the repository root, e.g. docs/cli.md
-	URL         string // e.g. /docs/cli/
-	Title       string
-	Description string
-	Body        template.HTML
-	links       []string // resolved link targets, in document order
-	markdown    []byte
+	Source         string // slash path from the repository root, e.g. docs/cli.md
+	URL            string // e.g. /docs/cli/
+	Title          string
+	Description    string
+	Body           template.HTML
+	links          []string // resolved link targets, in document order
+	markdown       []byte
+	Section        string
+	Previous, Next *page
+	Outline        []heading
+}
+
+type heading struct {
+	ID, Title string
+	Level     int
+}
+
+func (p *page) RuleCode() string {
+	if path.Dir(p.Source) == "docs/rules" && p.Source != "docs/rules/schema.md" {
+		return strings.TrimSuffix(path.Base(p.Source), ".md")
+	}
+	return ""
+}
+
+func (p *page) NavLabel() string {
+	switch p.Source {
+	case "docs/README.md":
+		return "Overview"
+	case "docs/tutorial.md":
+		return "Tutorial"
+	case "docs/how-to.md":
+		return "How-to guides"
+	case "docs/explanation.md":
+		return "How it works"
+	case "docs/faq.md":
+		return "FAQ"
+	case "docs/cli.md":
+		return "CLI reference"
+	case "docs/rules/schema.md":
+		return "Analysis JSON"
+	case "docs/plan-schema.md":
+		return "Rewrite plan"
+	case "docs/agents.md":
+		return "Agent instructions"
+	case "docs/summary-schema.md":
+		return "Compact reports"
+	}
+	if code := p.RuleCode(); code != "" {
+		return strings.TrimPrefix(p.Title, code+": ")
+	}
+	return p.Title
 }
 
 func main() {
@@ -102,6 +147,13 @@ func build(root fs.FS, out, base string) error {
 				if n.Level == 1 && p.Title == "" {
 					p.Title = plain(n, p.markdown)
 				}
+				if n.Level == 2 || n.Level == 3 {
+					if id, ok := n.AttributeString("id"); ok {
+						if value, ok := id.([]byte); ok {
+							p.Outline = append(p.Outline, heading{string(value), plain(n, p.markdown), n.Level})
+						}
+					}
+				}
 			case *ast.Paragraph:
 				// A short opening line ("Severity: report.") says too little
 				// for a search result; the first full paragraph describes.
@@ -158,6 +210,17 @@ func build(root fs.FS, out, base string) error {
 		return err
 	}
 	nav := sidebar(pages)
+	for _, group := range nav {
+		for i, p := range group.Pages {
+			p.Section = group.Title
+			if i > 0 {
+				p.Previous = group.Pages[i-1]
+			}
+			if i+1 < len(group.Pages) {
+				p.Next = group.Pages[i+1]
+			}
+		}
+	}
 	for _, p := range pages {
 		var html bytes.Buffer
 		if err := layout.Execute(&html, map[string]any{"Page": p, "Base": base, "Repo": repo, "Nav": nav}); err != nil {
@@ -170,7 +233,36 @@ func build(root fs.FS, out, base string) error {
 			return err
 		}
 	}
+	if err := versionAssets(out); err != nil {
+		return err
+	}
 	return discovery(out, base, pages)
+}
+
+// Fingerprint asset URLs so new HTML does not reuse stale cached CSS or scripts.
+func versionAssets(out string) error {
+	var pairs []string
+	for _, name := range []string{"styles.css", "docs.js"} {
+		data, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil {
+			return err
+		}
+		pairs = append(pairs, `"/`+name+`"`, fmt.Sprintf(`"/%s?v=%x"`, name, sha256.Sum256(data)))
+	}
+	replace := strings.NewReplacer(pairs...)
+	return filepath.WalkDir(out, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || filepath.Ext(name) != ".html" {
+			return nil
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(name, []byte(replace.Replace(string(data))), 0o644)
+	})
 }
 
 // section is one group of links in the manual's sidebar.
@@ -224,7 +316,7 @@ func sidebar(pages []*page) []section {
 	for _, p := range pages {
 		reference = append(reference, pick(p.Source)...)
 	}
-	return []section{{"Manual", start, true}, {"Reference", reference, true}, {"Examples", examples, true}, {"Rules", rules, false}}
+	return []section{{"Manual", start, true}, {"Reference", reference, false}, {"Examples", examples, false}, {"Rules", rules, false}}
 }
 
 // discovery writes the files crawlers and AI search look for.
@@ -396,6 +488,7 @@ var layout = template.Must(template.New("page").Funcs(template.FuncMap{
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="preload" as="script" href="/docs.js">
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
@@ -419,25 +512,41 @@ var layout = template.Must(template.New("page").Funcs(template.FuncMap{
   <main id="content">
     <div class="wrap">
       <div class="doc-layout">
-        <div class="doc-main">
-          <article class="doc">
-{{.Page.Body}}
-          </article>
-          <p class="doc-source"><a href="{{.Repo}}/blob/main/{{.Page.Source}}">{{.Page.Source}}</a> on GitHub · <a href="/{{.Page.Source}}">Markdown</a></p>
-        </div>
-        <nav class="doc-nav" aria-label="Manual">
+        <details class="doc-menu" open>
+          <summary class="doc-menu-toggle">Browse documentation <span>{{.Page.Section}}</span></summary>
+          <nav class="doc-nav" aria-label="Documentation">
+            <p class="doc-nav-label">The unsuite manual</p>
 {{- $current := .Page.URL}}
 {{- range .Nav}}
-          <details{{if or .Open (has .Pages $current)}} open{{end}}>
-            <summary>{{.Title}}</summary>
+          <details data-section="{{.Title}}"{{if or .Open (has .Pages $current)}} open{{end}}>
+            <summary>{{.Title}} <span class="doc-nav-count" aria-hidden="true">{{len .Pages}}</span></summary>
             <ul>
 {{- range .Pages}}
-              <li><a href="{{.URL}}"{{if eq .URL $current}} aria-current="page"{{end}}>{{.Title}}</a></li>
+              <li><a href="{{.URL}}"{{if eq .URL $current}} aria-current="page"{{end}}>{{if .RuleCode}}<span class="doc-rule-code">{{.RuleCode}}</span>{{end}}<span>{{.NavLabel}}</span></a></li>
 {{- end}}
             </ul>
           </details>
 {{- end}}
-        </nav>
+          </nav>
+        </details>
+        <script src="/docs.js"></script>
+        <div class="doc-main">
+          <nav class="doc-crumbs" aria-label="Breadcrumb"><a href="/docs/">Documentation</a><span aria-hidden="true">/</span><span>{{.Page.Section}}</span></nav>
+          <article class="doc">
+{{.Page.Body}}
+          </article>
+          <div class="doc-source"><a href="{{.Repo}}/edit/main/{{.Page.Source}}">Edit this page <span aria-hidden="true">↗</span></a><a href="/{{.Page.Source}}">View Markdown</a></div>
+          {{if or .Page.Previous .Page.Next}}<nav class="doc-pagination" aria-label="Adjacent pages">
+            {{with .Page.Previous}}<a rel="prev" href="{{.URL}}"><span>← Previous</span><strong>{{if .RuleCode}}{{.RuleCode}} · {{end}}{{.NavLabel}}</strong></a>{{end}}
+            {{with .Page.Next}}<a rel="next" href="{{.URL}}"><span>Next →</span><strong>{{if .RuleCode}}{{.RuleCode}} · {{end}}{{.NavLabel}}</strong></a>{{end}}
+          </nav>{{end}}
+        </div>
+        {{if .Page.Outline}}<aside class="doc-outline" aria-label="On this page">
+          <p>On this page</p>
+          <nav aria-label="Page outline">
+          {{range .Page.Outline}}<a href="#{{.ID}}"{{if eq .Level 3}} class="doc-outline-child"{{end}}>{{.Title}}</a>{{end}}
+          </nav>
+        </aside>{{end}}
       </div>
     </div>
   </main>

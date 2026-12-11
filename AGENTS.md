@@ -29,9 +29,16 @@ unsuite.dev is built from `site/` and `docs/` by `tools/sitegen`, a separate
 module: `go -C tools/sitegen run . -root ../.. -out ../../_site`. `docs/` is
 the only source of the manual; the build fails on a broken relative link.
 
+Documentation navigation lives in `site/docs.js`. Run its dependency-free tests
+with `node --test tests/site-navigation.test.cjs` (Node 18 or newer). The root
+Go tests also exercise site generation through `docs/site_test.go`. The builder
+fingerprints shared asset URLs; edit `site/`, never the generated `_site/`.
+
 ## Run the tests
 
 ```sh
+go mod download
+go -C tools/sitegen mod download
 go test ./...
 go test -race -shuffle=on ./...   # what CI should run
 ```
