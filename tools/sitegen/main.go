@@ -242,7 +242,7 @@ func build(root fs.FS, out, base string) error {
 // Fingerprint asset URLs so new HTML does not reuse stale cached assets.
 func versionAssets(out string) error {
 	var pairs []string
-	for _, name := range []string{"styles.css", "docs.js", "favicon.svg"} {
+	for _, name := range []string{"styles.css", "docs.js", "favicon.svg", "theme.js"} {
 		data, err := os.ReadFile(filepath.Join(out, name))
 		if err != nil {
 			return err
@@ -487,6 +487,7 @@ var layout = template.Must(template.New("page").Funcs(template.FuncMap{
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&amp;family=IBM+Plex+Mono:wght@400;500&amp;family=Instrument+Sans:wght@400;500;600&amp;display=swap">
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/styles.css">
   <link rel="preload" as="script" href="/docs.js">
 </head>
@@ -507,6 +508,19 @@ var layout = template.Must(template.New("page").Funcs(template.FuncMap{
         <a href="/docs/cli/">CLI</a>
         <a href="{{.Repo}}">GitHub</a>
       </nav>
+      <details class="appearance" hidden>
+        <summary>Appearance</summary>
+        <div class="appearance-panel">
+          <label for="theme-mode">Theme</label>
+          <select id="theme-mode">
+            <option value="system">System</option>
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+          <label class="color-safe"><input id="color-safe" type="checkbox"> Color-safe palette</label>
+          <p>Neutral code colors and a blue accent.</p>
+        </div>
+      </details>
     </div>
   </header>
   <main id="content">

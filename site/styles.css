@@ -688,3 +688,52 @@ body.short main { flex: 1; }
   @view-transition { navigation: none; }
   .doc-pagination a { transition: none; }
 }
+
+:root[data-theme="dark"] {
+  --bg: #181b19;
+  --sink: #222723;
+  --ink: #f4f2e9;
+  --muted: #b8beb4;
+  --line: #424a42;
+  --accent: #ff9d7e;
+  --signal: #ff9d7e;
+  --mark: #3b2e27;
+  color-scheme: dark;
+}
+:root[data-color-safe="true"] {
+  --accent: #205b87;
+  --signal: #205b87;
+  --mark: #e1eaf0;
+  --code-keyword: #f4f2e9;
+  --code-string: #f4f2e9;
+  --code-mark: #2d343a;
+}
+:root[data-theme="dark"][data-color-safe="true"] {
+  --accent: #a4d2f4;
+  --signal: #a4d2f4;
+  --mark: #273946;
+}
+:root[data-color-safe="true"] .kw { font-weight: 700; }
+:root[data-color-safe="true"] .cm { font-style: italic; }
+:root[data-color-safe="true"] .st { text-decoration: underline; text-underline-offset: 0.2em; }
+
+.top nav { margin-left: auto; }
+.appearance { position: relative; font-family: var(--ui); font-size: 0.8125rem; }
+.appearance[hidden] { display: none; }
+.appearance summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 0.5rem; }
+.appearance summary::after { content: '+'; font-family: var(--mono); }
+.appearance[open] summary::after { content: '−'; }
+.appearance summary::-webkit-details-marker { display: none; }
+.appearance-panel { position: absolute; right: 0; top: 100%; width: 16rem; padding: 1rem; border: 1px solid var(--line); background: var(--sink); box-shadow: 0 0.5rem 1.5rem #0002; }
+.appearance-panel > label:first-child { display: block; margin-bottom: 0.5rem; font-weight: 600; }
+.appearance select { appearance: none; width: 100%; min-height: 44px; padding: 0.5rem 2rem 0.5rem 0.5rem; border: 1px solid var(--muted); border-radius: 0; background: var(--bg); background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 1rem) 50%, calc(100% - 0.7rem) 50%; background-size: 0.3rem 0.3rem; background-repeat: no-repeat; color: var(--ink); font: inherit; }
+.color-safe { display: flex; align-items: center; gap: 0.5rem; min-height: 44px; margin-top: 0.5rem; }
+.color-safe input { width: 1.125rem; height: 1.125rem; accent-color: var(--accent); }
+.appearance-panel p { margin: 0.25rem 0 0; color: var(--muted); font-size: 0.75rem; line-height: 1.5; }
+@media (max-width: 600px) {
+  .top .wrap { gap: 0 1rem; }
+  .top .brand { margin-right: auto; }
+  .top nav { order: 3; width: 100%; margin: 0; }
+  .appearance-panel { max-width: calc(100vw - 2.5rem); }
+  html { scroll-padding-top: 8.5rem; }
+}
