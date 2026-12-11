@@ -19,6 +19,8 @@ jobs:
       - run: go mod download
       - name: gofmt
         run: test -z "$(gofmt -l $(git ls-files '*.go' | grep -v '^testdata/'))"
+      - name: benchmark harness
+        run: python3 -m unittest discover -s bench -p '*_test.py'
       - run: go vet ./...
       - run: go test -race -shuffle=on ./...
       # tools/sitegen is its own module; building the site checks docs links.
