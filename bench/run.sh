@@ -40,9 +40,9 @@ grep -v '^#' "$root/bench/corpus.tsv" | while IFS=$'\t' read -r repo commit; do
 	go mod download
 	before=$(timed "$out/$name.before.txt")
 	analyze=$(python3 "$root/bench/measure.py" --out "$out/$name.analyze.timings.json" --stdout "$out/$name.analyze.json" -- "$work/unsuite" analyze --json --timings ./...)
-	[ "$(jq -r .exit <<< "$analyze")" -le 1 ] || { echo "analyze failed for $repo" >&2; exit 2; }
+	jq -e '(.exit == 0 or .exit == 1)' <<< "$analyze" >/dev/null || { echo "analyze failed for $repo" >&2; exit 2; }
 	migrate=$(python3 "$root/bench/measure.py" --out "$out/$name.migrate.timings.json" --stdout "$out/$name.migrate.json" -- "$work/unsuite" migrate --parallelize --verify --write --json --timings ./...)
-	[ "$(jq -r .exit <<< "$migrate")" -le 1 ] || { echo "migrate failed for $repo" >&2; exit 2; }
+	jq -e '(.exit == 0 or .exit == 1)' <<< "$migrate" >/dev/null || { echo "migrate failed for $repo" >&2; exit 2; }
 	after=$(timed "$out/$name.after.txt")
 	jq -n --arg repo "$repo" --arg commit "$commit" --arg go "$(go env GOVERSION)" \
 		--argjson before "$before" --argjson after "$after" --argjson analyze "$analyze" --argjson migrate "$migrate" \
