@@ -98,4 +98,4 @@ Exit status is 0 when the report is clean, 1 when it asks you to look (a blocker
 
 ## License
 
-There is no license file in this repository yet. Until one is added, the usual copyright terms apply and reuse is not granted.
+Licensed under the [MIT License](LICENSE).
