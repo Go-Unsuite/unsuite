@@ -1,0 +1,107 @@
+{
+  "repo": "gotify/server",
+  "commit": "f9b1bc6572545ab1aaec99c5d928d7708711233b",
+  "go": "go1.27.0",
+  "suites": 17,
+  "converted": 10,
+  "planned_conversions": 16,
+  "analyze_seconds": 0.9630101250950247,
+  "migrate_seconds": 103.93545345892198,
+  "analyze_stages": {
+    "analyze": 0.181631416,
+    "discover": 0.025721417,
+    "load": 0.696730958
+  },
+  "migrate_stages": {
+    "analyze": 0.183944708,
+    "assertions": 4.2E-8,
+    "discover": 0.023688166,
+    "load": 0.313637875,
+    "plan": 0.025819959,
+    "rewrite": 0.188293583,
+    "verify": 103.006696333,
+    "write": 0.166630792
+  },
+  "unchanged_by_reason": {
+    "R004": 1
+  },
+  "blockers_by_rule": {
+    "P001": 52,
+    "P002": 66,
+    "P012": 373,
+    "R004": 1,
+    "flakylint/sleepassert": 3
+  },
+  "parallel_tests": 11,
+  "verification_failures": [
+    {
+      "package": "database",
+      "step": "test",
+      "already_failing": true
+    },
+    {
+      "package": "plugin",
+      "step": "test",
+      "already_failing": false
+    },
+    {
+      "package": "plugin/compat",
+      "step": "test",
+      "already_failing": false
+    },
+    {
+      "package": "router",
+      "step": "vet",
+      "already_failing": true
+    },
+    {
+      "package": "test",
+      "step": "test",
+      "already_failing": true
+    }
+  ],
+  "kept_sequential_after_verify": 0,
+  "files_changed": 18,
+  "test_before": {
+    "exit": 1,
+    "exit_codes": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "seconds": 19.896172042004764,
+    "samples_seconds": [
+      19.897598499897867,
+      19.333587541943416,
+      21.89641004195437,
+      19.489154791925102,
+      19.896172042004764
+    ],
+    "min_seconds": 19.333587541943416,
+    "max_seconds": 21.89641004195437,
+    "stdev_seconds": 1.0332095342028267
+  },
+  "test_after": {
+    "exit": 1,
+    "exit_codes": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "seconds": 19.780153332976624,
+    "samples_seconds": [
+      20.85842058295384,
+      18.825868625193834,
+      20.335169249912724,
+      19.780153332976624,
+      18.8494057089556
+    ],
+    "min_seconds": 18.825868625193834,
+    "max_seconds": 20.85842058295384,
+    "stdev_seconds": 0.8993022079854609
+  }
+}

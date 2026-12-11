@@ -40,32 +40,51 @@ eliminate drift or external-service variation. Failed test runs remain visible
 and must not be treated as successful speedups. CPU-bound suites gain little from `t.Parallel()`, and tests blocked by
 P011 (shared database) show their speedup only once go-txdb isolation lands.
 
-## Latest run: `results/2bfcf64`
+## Latest run: `results/a37a695`
 
-| Repository | Suites converted | Tests parallel | Kept sequential by `--verify` | `go test ./...` before → after |
+This run uses one warmup and five measured test runs per version. It records
+accepted conversions separately from the plan:
+
+| Repository | Accepted / total suites (planned) | Parallel tests | Median tests before - after | Test result |
 | --- | --- | --- | --- | --- |
-| goravel/framework | 113 of 129 | 1391 | 101 | 48 s → 41 s, both passing |
-| temporalio/sdk-go | 12 of 20 | 276 | 0 | 50 s → 50 s, both passing |
-| gotify/server | 16 of 17 | 21 | 0 | 23 s → 32 s, same failures before and after |
+| goravel/framework | 109 / 129 (113 planned) | 1310 | 38.44 s - 38.01 s | Fails before and after |
+| temporalio/sdk-go | 12 / 20 (12 planned) | 261 | 50.34 s - 50.47 s | All measured runs pass |
+| gotify/server | 10 / 17 (16 planned) | 11 | 19.90 s - 19.78 s | Fails before and after |
 
-gotify/server already fails without migration: `ui` embeds unbuilt assets,
-`test` compares paths that macOS reaches through `/private`, and `database`
-has a test that fails under `-shuffle=on`. Verification left those packages
-unchanged, along with `plugin` and `plugin/compat`. Their fixtures each open a
-copy of a Go plugin, and Go loads a plugin once per process, so they fail
-when they run in parallel. Few gotify tests run in parallel, because every
-suite calls `mode.Set`, which writes a shared package variable (P012).
+The measured differences do not establish a speedup. No new failing packages
+appeared in the repeated post-migration runs. Goravel already fails in
+`database/migration`, `route/console`, and `support/debug`. Gotify already fails
+in its root, `router`, `ui`, and `test` packages. Inspect the retained logs for
+individual failures; a failing benchmark is not a successful performance result.
 
-Wall time barely changes: the slowest packages stay sequential (P012 shared
-package variables, P013 working-directory files) or are bound by a few long
-tests, which `t.Parallel()` cannot split. Times vary by several seconds
-between runs, so the gotify difference is noise. The first run,
-`results/de07345` (146 s → 89 s), was taken under heavy machine load and
-overstates the gain.
+Verification leaves additional packages unchanged when they fail race tests,
+shuffle tests, or vet. Those rejected packages are excluded from conversion
+and parallel-test counts, even when the original plan says `convert`.
+Goravel kept 39 newly parallelized tests sequential after verification.
 
-`results/de07345` also shows the one miss before P013: goravel's
-`broadcasting/console` passed verification but failed afterwards, because two
-tests created and deleted `app/` in the shared working directory. P013 now
-keeps such tests sequential. `results/155abf4` was not kept: there
-`foundation/console` failed the same way through `support.EnvFilePath`, a
-package variable holding `".env"`, which P013 now follows.
+| Repository | Total migration | Verification | Share spent verifying |
+| --- | --- | --- | --- |
+| goravel/framework | 512.13 s | 498.42 s | 97.3% |
+| temporalio/sdk-go | 172.19 s | 163.70 s | 95.1% |
+| gotify/server | 103.94 s | 103.01 s | 99.1% |
+
+These are single migration runs, not medians. Verification defaults to one
+package at a time. `--jobs=2` enables bounded package concurrency when the
+repository's tests can share the machine and external services safely. Stage
+measurements show why verification is the first optimization target; they do
+not justify weakening its checks.
+
+## Earlier runs
+
+`results/2bfcf64` recorded one test run per version: Goravel 48 s - 41 s,
+Temporal 50 s - 50 s, and Gotify 23 s - 32 s. Its conversion and parallel
+counts describe the plan and can include packages verification rejected.
+Use the current harness for accepted counts and repeated samples.
+
+`results/de07345` (Goravel 146 s - 89 s) was taken under heavy machine load
+and overstates the gain. It also shows a miss before P013: Goravel's
+`broadcasting/console` passed verification but failed afterwards because tests
+created and deleted `app/` in the shared working directory. P013 now keeps
+such tests sequential. `results/155abf4` was not retained: its
+`foundation/console` failed similarly through `support.EnvFilePath`, a package
+variable holding `".env"`, which P013 now follows.

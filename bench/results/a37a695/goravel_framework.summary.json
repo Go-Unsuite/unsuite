@@ -1,0 +1,120 @@
+{
+  "repo": "goravel/framework",
+  "commit": "49f817f1f022c06cd5622efdaf3bb21a70dc39a4",
+  "go": "go1.27.0",
+  "suites": 129,
+  "converted": 109,
+  "planned_conversions": 113,
+  "analyze_seconds": 6.745785833103582,
+  "migrate_seconds": 512.1268144999631,
+  "analyze_stages": {
+    "analyze": 2.158993459,
+    "discover": 0.414046292,
+    "load": 3.73322
+  },
+  "migrate_stages": {
+    "analyze": 1.839563708,
+    "assertions": 8.3E-8,
+    "discover": 0.379228292,
+    "load": 1.036473958,
+    "plan": 0.31464325,
+    "rewrite": 7.9924187920000005,
+    "verify": 498.41863895899996,
+    "write": 1.964748541
+  },
+  "unchanged_by_reason": {
+    "P009": 1,
+    "R004": 3,
+    "R006": 6,
+    "rewrite": 6
+  },
+  "blockers_by_rule": {
+    "P001": 23,
+    "P002": 3,
+    "P008": 63,
+    "P009": 1,
+    "P012": 1446,
+    "P013": 309,
+    "R004": 3,
+    "R005": 1,
+    "R006": 6,
+    "flakylint/sleepassert": 13
+  },
+  "parallel_tests": 1310,
+  "verification_failures": [
+    {
+      "package": "console",
+      "step": "test",
+      "already_failing": true
+    },
+    {
+      "package": "database/migration",
+      "step": "test",
+      "already_failing": true
+    },
+    {
+      "package": "process",
+      "step": "test",
+      "already_failing": true
+    },
+    {
+      "package": "route/console",
+      "step": "test",
+      "already_failing": true
+    },
+    {
+      "package": "schedule",
+      "step": "test",
+      "already_failing": true
+    },
+    {
+      "package": "support/debug",
+      "step": "test",
+      "already_failing": true
+    }
+  ],
+  "kept_sequential_after_verify": 39,
+  "files_changed": 269,
+  "test_before": {
+    "exit": 1,
+    "exit_codes": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "seconds": 38.43834516592324,
+    "samples_seconds": [
+      39.41642570798285,
+      38.43834516592324,
+      37.987061500083655,
+      40.36380516621284,
+      37.99286462482996
+    ],
+    "min_seconds": 37.987061500083655,
+    "max_seconds": 40.36380516621284,
+    "stdev_seconds": 1.032075259724287
+  },
+  "test_after": {
+    "exit": 1,
+    "exit_codes": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "seconds": 38.014607791090384,
+    "samples_seconds": [
+      39.932062125066295,
+      37.98283449979499,
+      38.014607791090384,
+      37.987586833070964,
+      38.7425144999288
+    ],
+    "min_seconds": 37.98283449979499,
+    "max_seconds": 39.932062125066295,
+    "stdev_seconds": 0.8470763570098241
+  }
+}

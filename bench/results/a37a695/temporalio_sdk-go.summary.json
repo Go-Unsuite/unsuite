@@ -1,0 +1,84 @@
+{
+  "repo": "temporalio/sdk-go",
+  "commit": "aa2a34ca4af847856e33e1054a8e1a462a6866c5",
+  "go": "go1.27.0",
+  "suites": 20,
+  "converted": 12,
+  "planned_conversions": 12,
+  "analyze_seconds": 4.513730334118009,
+  "migrate_seconds": 172.192836540984,
+  "analyze_stages": {
+    "analyze": 2.359564625,
+    "discover": 0.214012917,
+    "load": 1.812055833
+  },
+  "migrate_stages": {
+    "analyze": 2.267333875,
+    "assertions": 3.75E-7,
+    "discover": 0.196619542,
+    "load": 0.707624625,
+    "plan": 0.391164625,
+    "rewrite": 4.02184,
+    "verify": 163.696256125,
+    "write": 0.813214375
+  },
+  "unchanged_by_reason": {
+    "R004": 1,
+    "R006": 5,
+    "rewrite": 3
+  },
+  "blockers_by_rule": {
+    "P001": 17,
+    "P010": 10,
+    "P012": 249,
+    "R004": 1,
+    "R006": 5,
+    "flakylint/sleepassert": 8
+  },
+  "parallel_tests": 261,
+  "verification_failures": [],
+  "kept_sequential_after_verify": 0,
+  "files_changed": 86,
+  "test_before": {
+    "exit": 0,
+    "exit_codes": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "seconds": 50.337913959054276,
+    "samples_seconds": [
+      50.13673233403824,
+      50.337913959054276,
+      50.15557170799002,
+      50.673241291893646,
+      52.387858000118285
+    ],
+    "min_seconds": 50.13673233403824,
+    "max_seconds": 52.387858000118285,
+    "stdev_seconds": 0.9469740130280869
+  },
+  "test_after": {
+    "exit": 0,
+    "exit_codes": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "seconds": 50.47297158301808,
+    "samples_seconds": [
+      50.47297158301808,
+      50.2506745418068,
+      50.446941250003874,
+      50.63742362521589,
+      50.761125332908705
+    ],
+    "min_seconds": 50.2506745418068,
+    "max_seconds": 50.761125332908705,
+    "stdev_seconds": 0.19482343039676947
+  }
+}
