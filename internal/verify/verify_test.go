@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	_ "github.com/mchau/unsuite/internal/testutil" // accepts the repository-wide -update flag
@@ -50,7 +51,7 @@ func TestPackagesReportsOnlyFailingPackagesWithoutTouchingFiles(t *testing.T) {
 		"moved/a_test.go": nil,
 		"moved/b_test.go": source(passing, "moved"),
 	}
-	failures, err := verify.Packages(context.Background(), root, changed, 1)
+	failures, err := verify.PackagesWithOptions(context.Background(), root, changed, verify.Options{Count: 1, Jobs: 2, Seed: "37"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +61,12 @@ func TestPackagesReportsOnlyFailingPackagesWithoutTouchingFiles(t *testing.T) {
 		if f.Output == "" {
 			t.Errorf("%s: failure must carry the go command output", f.Package)
 		}
+		if f.Step == "test" && (f.Seed != "37" || !strings.Contains(f.Output, "-test.shuffle 37") || (f.AlreadyFailing && !strings.Contains(f.BaselineOutput, "-test.shuffle 37"))) {
+			t.Errorf("rewritten and baseline tests must use the recorded seed: %+v", f)
+		}
+	}
+	if failures[0].Package != "bad" || failures[1].Package != "old" || failures[2].Package != "vet" {
+		t.Errorf("failures are not sorted: %+v", failures)
 	}
 	want := map[string][2]any{"bad": {"test", false}, "vet": {"vet", false}, "old": {"test", true}}
 	if !reflect.DeepEqual(got, want) {
@@ -73,5 +80,14 @@ func TestPackagesReportsOnlyFailingPackagesWithoutTouchingFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "good/b_test.go")); !os.IsNotExist(err) {
 		t.Error("overlay-only file was created on disk")
+	}
+}
+
+func TestInvalidOptions(t *testing.T) {
+	t.Parallel()
+	for _, options := range []verify.Options{{Count: 0}, {Count: 1, Jobs: -1}, {Count: 1, Seed: "on"}} {
+		if _, err := verify.PackagesWithOptions(context.Background(), t.TempDir(), nil, options); err == nil {
+			t.Errorf("accepted %+v", options)
+		}
 	}
 }

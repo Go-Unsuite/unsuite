@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"sync"
 )
 
 // Failure is a package whose rewritten files did not pass verification.
@@ -21,9 +23,19 @@ type Failure struct {
 	// Step is "vet" or "test".
 	Step   string `json:"step"`
 	Output string `json:"output"`
-	// AlreadyFailing is true when the original package fails the same step,
-	// so the failure is not caused by the migration.
-	AlreadyFailing bool `json:"already_failing"`
+	// AlreadyFailing is true when the original package also fails the same step.
+	AlreadyFailing bool   `json:"already_failing"`
+	Seed           string `json:"seed,omitempty"`
+	BaselineOutput string `json:"baseline_output,omitempty"`
+}
+
+// Options controls verification. Jobs defaults to one; Seed defaults to a
+// random seed shared by rewritten and baseline tests.
+type Options struct {
+	Count    int
+	Jobs     int
+	Seed     string
+	Progress func(pkg, step string)
 }
 
 // Packages checks each package containing a changed file with go vet and
@@ -31,6 +43,22 @@ type Failure struct {
 // -overlay, so the working tree is never modified. Files maps slash-separated
 // paths relative to root to their new contents; nil deletes the file.
 func Packages(ctx context.Context, root string, files map[string][]byte, count int) ([]Failure, error) {
+	return PackagesWithOptions(ctx, root, files, Options{Count: count})
+}
+
+func PackagesWithOptions(ctx context.Context, root string, files map[string][]byte, options Options) ([]Failure, error) {
+	if options.Count < 1 || options.Jobs < 0 {
+		return nil, fmt.Errorf("verify: count must be positive and jobs must not be negative")
+	}
+	if options.Jobs == 0 {
+		options.Jobs = 1
+	}
+	if options.Seed == "" {
+		options.Seed = strconv.FormatInt(rand.Int64(), 10)
+	}
+	if _, err := strconv.ParseInt(options.Seed, 10, 64); err != nil {
+		return nil, fmt.Errorf("verify: invalid shuffle seed %q", options.Seed)
+	}
 	if len(files) == 0 {
 		return []Failure{}, nil
 	}
@@ -69,31 +97,69 @@ func Packages(ctx context.Context, root string, files map[string][]byte, count i
 		packages = append(packages, dir)
 	}
 	sort.Strings(packages)
-	failures := []Failure{}
-	for _, pkg := range packages {
-		pattern := "./" + pkg
-		for _, step := range []struct {
-			name string
-			args []string
-		}{
-			{"vet", []string{"vet", pattern}},
-			{"test", []string{"test", "-race", "-shuffle=on", "-count=" + strconv.Itoa(count), pattern}},
-		} {
-			out, err := run(ctx, root, append([]string{step.args[0], "-overlay=" + overlayFile}, step.args[1:]...))
-			if ctx.Err() != nil {
-				return nil, fmt.Errorf("verify: %w", ctx.Err())
+	results := make([]*Failure, len(packages))
+	var wg sync.WaitGroup
+	jobs := make(chan int)
+	for range min(options.Jobs, len(packages)) {
+		wg.Go(func() {
+			for i := range jobs {
+				if ctx.Err() == nil {
+					results[i] = checkPackage(ctx, root, overlayFile, packages[i], options)
+				}
 			}
-			if err == nil {
-				continue
-			}
-			// Only on failure, check the original so the report says whether
-			// the migration caused it.
-			_, baseline := run(ctx, root, step.args)
-			failures = append(failures, Failure{Package: pkg, Step: step.name, Output: out, AlreadyFailing: baseline != nil})
+		})
+	}
+	for i := range packages {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
 			break
 		}
 	}
+	close(jobs)
+	wg.Wait()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("verify: %w", ctx.Err())
+	}
+	failures := []Failure{}
+	for _, f := range results {
+		if f != nil {
+			failures = append(failures, *f)
+		}
+	}
 	return failures, nil
+}
+
+func checkPackage(ctx context.Context, root, overlayFile, pkg string, options Options) *Failure {
+	pattern := "./" + pkg
+	for _, step := range []struct {
+		name string
+		args []string
+	}{
+		{"vet", []string{"vet", pattern}},
+		{"test", []string{"test", "-race", "-shuffle=" + options.Seed, "-count=" + strconv.Itoa(options.Count), pattern}},
+	} {
+		if options.Progress != nil {
+			options.Progress(pkg, step.name)
+		}
+		out, err := run(ctx, root, append([]string{step.args[0], "-overlay=" + overlayFile}, step.args[1:]...))
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err == nil {
+			continue
+		}
+		if options.Progress != nil {
+			options.Progress(pkg, "baseline "+step.name)
+		}
+		baselineOut, baseline := run(ctx, root, step.args)
+		f := &Failure{Package: pkg, Step: step.name, Output: out, AlreadyFailing: baseline != nil, BaselineOutput: baselineOut}
+		if step.name == "test" {
+			f.Seed = options.Seed
+		}
+		return f
+	}
+	return nil
 }
 
 func run(ctx context.Context, dir string, args []string) (string, error) {

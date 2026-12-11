@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -179,10 +178,8 @@ func migrate(o options, patterns []string) error {
 		assertions = left
 	}
 	if o.Write {
-		for _, c := range changes {
-			if err := writeSource(dir, c.Path, result.Files[c.Path]); err != nil {
-				return err
-			}
+		if _, err := writeSources(dir, sources, result.Files, changes); err != nil {
+			return err
 		}
 	}
 	describe(changes, sources, result.Files)
@@ -428,26 +425,6 @@ func lines(data []byte) []string {
 	return l
 }
 
-func writeSource(dir, name string, data []byte) error {
-	target := filepath.Join(dir, filepath.FromSlash(name))
-	if data == nil {
-		if err := os.Remove(target); err != nil {
-			return fmt.Errorf("migrate: %w", err)
-		}
-		return nil
-	}
-	mode := fs.FileMode(0o644)
-	if info, err := os.Stat(target); err == nil {
-		mode = info.Mode().Perm()
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("migrate: %w", err)
-	}
-	if err := os.WriteFile(target, data, mode); err != nil {
-		return fmt.Errorf("migrate: %w", err)
-	}
-	return nil
-}
-
 // printMigration writes the diff to stdout, so dry-run output can be piped to
 // git apply, and unchanged suites with their reasons to stderr.
 func printMigration(o options, changes []change, diagnostics []rewrite.Diagnostic, failures []verify.Failure, flakes []flaky, assertions []stdlib.Finding) error {
@@ -466,7 +443,7 @@ func printMigration(o options, changes []change, diagnostics []rewrite.Diagnosti
 		}
 	}
 	for _, f := range failures {
-		cause := "the migration broke it"
+		cause := "the baseline passed"
 		if f.AlreadyFailing {
 			cause = "it also fails without the migration"
 		}
