@@ -109,7 +109,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 type item struct {
@@ -137,15 +136,13 @@ func (c *cart) Clear() { c.items = nil }
 
 // cartFixture checks the cart one test at a time.
 type cartFixture struct {
-	*assert.Assertions
-	t    *testing.T
 	cart *cart
 }
 
 // SetupTest starts from an empty cart.
 func newCartFixture(t *testing.T) *cartFixture {
 	t.Helper()
-	f := &cartFixture{Assertions: assert.New(t), t: t}
+	f := &cartFixture{}
 	f.cart = &cart{}
 	// TearDownTest drops items the test added.
 	t.Cleanup(func() {
@@ -154,22 +151,18 @@ func newCartFixture(t *testing.T) *cartFixture {
 	return f
 }
 
-func (f *cartFixture) Require() *require.Assertions {
-	return require.New(f.t)
-}
-
 func TestCart_AddItem(t *testing.T) {
 	t.Parallel()
 	f := newCartFixture(t)
 	f.cart.Add("mug", 2)
-	f.Equal(2, f.cart.TotalQty())
+	assert.Equal(t, 2, f.cart.TotalQty())
 }
 
 func TestCart_StartsEmpty(t *testing.T) {
 	t.Parallel()
 	f := newCartFixture(t)
-	f.Zero(f.cart.TotalQty())
+	assert.Zero(t, f.cart.TotalQty())
 }
 ```
 
-`SetupTest` is the body of `newCartFixture`. `TearDownTest` is `t.Cleanup`. `s.Equal` is still an `assert` method on the fixture. Pass `--assert=stdlib` when you also want plain `if` checks.
+`SetupTest` is the body of `newCartFixture`. `TearDownTest` is `t.Cleanup`. `s.Equal` becomes `assert.Equal(t, ...)`; the fixture holds only the cart. Pass `--assert=stdlib` when you also want plain `if` checks.

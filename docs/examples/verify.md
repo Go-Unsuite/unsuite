@@ -80,32 +80,25 @@ Stdout moves the suite to `sequence_test.go` and deletes `ordered_test.go`. `Tes
 -func TestSequence(t *testing.T) { suite.Run(t, new(SequenceSuite)) }
 --- /dev/null
 +++ b/ordered/sequence_test.go
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,30 @@
 +package ordered
 +
 +import (
 +	"testing"
 +
 +	"github.com/stretchr/testify/assert"
-+	"github.com/stretchr/testify/require"
 +)
 +
 +// sequenceFixture passes only because testify runs TestFirst, then TestSecond,
 +// on one shared struct. A per-test fixture starts TestSecond at zero.
 +type sequenceFixture struct {
-+	*assert.Assertions
-+	t    *testing.T
 +	step int
 +}
 +
 +func newSequenceFixture(t *testing.T) *sequenceFixture {
 +	t.Helper()
-+	f := &sequenceFixture{Assertions: assert.New(t), t: t}
++	f := &sequenceFixture{}
 +	return f
-+}
-+
-+func (f *sequenceFixture) Require() *require.Assertions {
-+	return require.New(f.t)
 +}
 +
 +func TestSequence_First(t *testing.T) {
@@ -116,7 +109,7 @@ Stdout moves the suite to `sequence_test.go` and deletes `ordered_test.go`. `Tes
 +
 +func TestSequence_Second(t *testing.T) {
 +	f := newSequenceFixture(t)
-+	f.Equal(2, f.step)
++	assert.Equal(t, 2, f.step)
 +}
 ```
 

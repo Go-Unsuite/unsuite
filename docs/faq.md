@@ -75,7 +75,7 @@ The test builds its own sender inside the fixture and still calls the mock:
 func TestNotify_Send(t *testing.T) {
 	t.Parallel()
 	f := newNotifyFixture(t)
-	f.NoError(f.sender.Send("ann"))
+	assert.NoError(t, f.sender.Send("ann"))
 	f.sender.AssertExpectations(t)
 }
 ```
@@ -89,8 +89,8 @@ A mock that `SetupSuite` stores on the suite is shared. That finding is `blocks-
 The price suite in [examples/stdlib-assertions.md](examples/stdlib-assertions.md) rewrote `Equal` and `Require().Greater`, and kept two calls. Stderr:
 
 ```text
-kept assert.ElementsMatch (price_test.go:30:2): no standard library form gives the same result; rewrite it by hand or keep testify
-kept assert.Nil (price_test.go:32:2): Nil on any also treats a typed nil inside an interface as nil, which == nil does not
+kept assert.ElementsMatch (price_test.go:18:2): no standard library form gives the same result; rewrite it by hand or keep testify
+kept assert.Nil (price_test.go:20:2): Nil on any also treats a typed nil inside an interface as nil, which == nil does not
 wrote 1 file
 ```
 

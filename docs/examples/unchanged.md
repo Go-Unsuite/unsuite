@@ -60,14 +60,12 @@ Exit status 1. Stderr: `wrote 1 file`. The suite converted. `TestConfig_Name` ca
 ```go
 func TestConfig_Name(t *testing.T) {
 	t.Parallel()
-	f := newConfigFixture(t)
-	f.Equal("config", "config")
+	assert.Equal(t, "config", "config")
 }
 
 func TestConfig_TTL(t *testing.T) {
-	f := newConfigFixture(t)
 	_ = os.Setenv("TTL", "30s")
-	f.Equal("30s", os.Getenv("TTL"))
+	assert.Equal(t, "30s", os.Getenv("TTL"))
 }
 ```
 
@@ -101,9 +99,8 @@ Exit status 0. Stderr: `wrote 1 file`. `TestConfig_Ready` is parallel:
 ```go
 func TestConfig_Ready(t *testing.T) {
 	t.Parallel()
-	f := newConfigFixture(t)
 	svc := &service{ttl: "30s"}
-	f.True(svc.Ready())
+	assert.True(t, svc.Ready())
 }
 ```
 
@@ -157,11 +154,10 @@ Exit status 1. Stderr: `wrote 1 file`. The converted test has no `t.Parallel()`:
 
 ```go
 func TestReport_Writes(t *testing.T) {
-	f := newReportFixture(t)
-	f.Require().NoError(os.WriteFile("report.txt", []byte("ok"), 0o600))
+	require.NoError(t, os.WriteFile("report.txt", []byte("ok"), 0o600))
 	data, err := os.ReadFile("report.txt")
-	f.NoError(err)
-	f.Equal("ok", string(data))
+	assert.NoError(t, err)
+	assert.Equal(t, "ok", string(data))
 }
 ```
 
@@ -186,12 +182,11 @@ Exit status 0. Stderr: `wrote 1 file`. The call `s.T().TempDir()` is inside the 
 ```go
 func TestReport_Writes(t *testing.T) {
 	t.Parallel()
-	f := newReportFixture(t)
 	path := filepath.Join(t.TempDir(), "report.txt")
-	f.Require().NoError(os.WriteFile(path, []byte("ok"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("ok"), 0o600))
 	data, err := os.ReadFile(path)
-	f.NoError(err)
-	f.Equal("ok", string(data))
+	assert.NoError(t, err)
+	assert.Equal(t, "ok", string(data))
 }
 ```
 

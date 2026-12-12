@@ -14,11 +14,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Go-Unsuite/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/plan"
 	"github.com/dave/dst"
 	"github.com/dave/dst/decorator"
 	"github.com/dave/dst/dstutil"
-	"github.com/Go-Unsuite/unsuite/internal/model"
-	"github.com/Go-Unsuite/unsuite/internal/plan"
 )
 
 // Result contains the complete source set after applying a plan, including
@@ -158,7 +158,7 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 		if err != nil {
 			return err
 		}
-		if err := convertSuite(files, get, origin, fp.Path, suite, SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position}, withT); err != nil {
+		if err := convertSuite(files, get, origin, fp.Path, suite, SuiteError{Package: fp.Package, Suite: suite.Name, Position: suite.Position}, withT, len(derived[key(fp.Path, suite.Name)]) > 0); err != nil {
 			return blame(err)
 		}
 		return nil
@@ -198,7 +198,7 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 			if fn == nil {
 				return nil, fmt.Errorf("test %s not found in %s", test.Name, fp.Path)
 			}
-			if name := paramName(fn.Type); test.Parallel && fn.Body != nil && name != "" && !startsParallel(fn.Body, name) {
+			if name := paramName(fn.Type); test.Parallel && fn.Body != nil && name != "" && !startsTestingCall(fn.Body, name, "Parallel") {
 				prepend(fn.Body, parallelCall(name))
 				f.changed = true
 			}
@@ -221,7 +221,7 @@ func Apply(sources map[string][]byte, planned *plan.Report) (*Result, error) {
 					return true
 				}
 				found++
-				if name := paramName(lit.Type); name != "" && !startsParallel(lit.Body, name) {
+				if name := paramName(lit.Type); name != "" && !startsTestingCall(lit.Body, name, "Parallel") {
 					prepend(lit.Body, parallelCall(name))
 					f.changed = true
 				}
@@ -381,7 +381,7 @@ type movedMethod struct {
 	name string
 }
 
-func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, error), origin *sourceFile, original string, s plan.Suite, owner SuiteError, withT map[string]bool) error {
+func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, error), origin *sourceFile, original string, s plan.Suite, owner SuiteError, withT map[string]bool, isBase bool) error {
 	c := s.Conversion
 	base := c.Fixture.Base
 	if base != nil && c.Fixture.Shared != "" {
@@ -658,6 +658,16 @@ func convertSuite(files map[string]*sourceFile, get func(string) (*sourceFile, e
 			}
 		}
 	}
+	n.helpers = map[string]bool{}
+	for _, h := range c.Helpers {
+		n.helpers[h.Name] = true
+	}
+	if callsSetup {
+		n.helpers["setupTest"] = true
+	}
+	n.compact = base == nil && !isBase && c.Fixture.Shared == "" && conciseMethods(methods, structure, n.helpers, packageNames)
+	n.assert, n.require = packageNames["assert"], packageNames["require"]
+	omitFixture := n.compact && len(structure.Fields.List) == 1 && len(c.Helpers) == 0 && len(c.Hooks) == 0
 	// Require comes second and withT last in the templates that hold them.
 	const requireText, withTText = `
 func (f *fixtureType) Require() *require.Assertions {
@@ -722,6 +732,10 @@ func TestMain(m *testing.M) {
 	scaffold, err := decorator.Parse(template)
 	if err != nil {
 		return fmt.Errorf("parse fixture template: %w", err)
+	}
+	if n.compact {
+		literal := scaffold.Decls[0].(*dst.FuncDecl).Body.List[1].(*dst.AssignStmt).Rhs[0].(*dst.UnaryExpr).X.(*dst.CompositeLit)
+		literal.Elts = nil
 	}
 	dstutil.Apply(scaffold, func(cur *dstutil.Cursor) bool {
 		if id, ok := cur.Node().(*dst.Ident); ok {
@@ -818,7 +832,11 @@ func TestMain(m *testing.M) {
 		rewriteBody(m, false, packageNames["testing"], n)
 		if callsSetup && h.Method.Name == "SetupTest" {
 			setupMethod = m.fn
-			body = append(body, &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "setupTest")}})
+			call := &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "setupTest")}
+			if n.compact {
+				call.Args = []dst.Expr{dst.NewIdent(n.t)}
+			}
+			body = append(body, &dst.ExprStmt{X: call})
 			continue
 		}
 		if len(constructor.Decs.Start) == 0 {
@@ -845,11 +863,11 @@ func TestMain(m *testing.M) {
 	constructor.Decs.Before = dst.EmptyLine
 	constructor.Decs.After = dst.EmptyLine
 	var fields []*dst.Field
-	if requireMethod != nil {
+	if requireMethod != nil && !n.compact {
 		requireMethod.Decs.Before = dst.EmptyLine
 		requireMethod.Decs.After = dst.EmptyLine
 		fields = append(fields, &dst.Field{Type: &dst.StarExpr{X: qualified(packageNames["assert"], "Assertions")}}, &dst.Field{Names: []*dst.Ident{dst.NewIdent("t")}, Type: &dst.StarExpr{X: qualified(packageNames["testing"], "T")}})
-	} else {
+	} else if base != nil {
 		fields = append(fields, &dst.Field{Type: &dst.StarExpr{X: dst.NewIdent(base.Type)}})
 	}
 	for _, field := range structure.Fields.List {
@@ -883,12 +901,16 @@ func TestMain(m *testing.M) {
 	generatedType.Lparen = false
 	generatedType.Rparen = false
 	generatedType.Decs.Before = dst.EmptyLine
+	docName := c.Fixture.Type
+	if omitFixture && len(c.Tests) > 0 {
+		docName = c.Tests[0].Name
+	}
 	// A doc comment that starts with the suite name (or its possessive) now
 	// documents the fixture.
 	for _, decs := range []*dst.Decorations{&generatedType.Decs.Start, &spec.Decs.Start} {
 		for i, line := range *decs {
 			if strings.HasPrefix(line, "// "+s.Name+" ") || strings.HasPrefix(line, "// "+s.Name+"'s ") {
-				(*decs)[i] = "// " + c.Fixture.Type + line[len("// "+s.Name):]
+				(*decs)[i] = "// " + docName + line[len("// "+s.Name):]
 				break
 			}
 		}
@@ -901,15 +923,19 @@ func TestMain(m *testing.M) {
 			m.file.changed = true
 		}
 	}
-	target.tree.Decls = append(target.tree.Decls, generatedType)
+	if !omitFixture {
+		target.tree.Decls = append(target.tree.Decls, generatedType)
+	}
 	if sharedVarDecl != nil {
 		target.tree.Decls = append(target.tree.Decls, sharedVarDecl)
 	}
-	target.tree.Decls = append(target.tree.Decls, constructor)
-	if requireMethod != nil {
+	if !omitFixture {
+		target.tree.Decls = append(target.tree.Decls, constructor)
+	}
+	if requireMethod != nil && !n.compact {
 		target.tree.Decls = append(target.tree.Decls, requireMethod)
 	}
-	if usesRun && base == nil {
+	if usesRun && base == nil && !n.compact {
 		withT := scaffold.Decls[len(scaffold.Decls)-1].(*dst.FuncDecl)
 		withT.Decs.Start = dst.Decorations{"// withT points f at a subtest's t and returns a func that restores the parent's."}
 		withT.Decs.Before = dst.EmptyLine
@@ -925,7 +951,10 @@ func TestMain(m *testing.M) {
 			rewriteBody(m, false, packageNames["testing"], n)
 			m.fn.Name = dst.NewIdent(strings.ToLower(h.Method.Name[:1]) + h.Method.Name[1:])
 			m.fn.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.f)}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
-			prepend(m.fn.Body, helperCall(n))
+			if n.compact {
+				prependTestingParam(m.fn, n.t, packageNames["testing"])
+			}
+			prependHelper(m.fn.Body, n)
 			m.fn.Decs.Before = dst.EmptyLine
 			m.fn.Decs.After = dst.EmptyLine
 			target.tree.Decls = append(target.tree.Decls, m.fn)
@@ -934,7 +963,10 @@ func TestMain(m *testing.M) {
 	if setupMethod != nil {
 		setupMethod.Name = dst.NewIdent("setupTest")
 		setupMethod.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.f)}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
-		prepend(setupMethod.Body, helperCall(n))
+		if n.compact {
+			prependTestingParam(setupMethod, n.t, packageNames["testing"])
+		}
+		prependHelper(setupMethod.Body, n)
 		setupMethod.Decs.Before = dst.EmptyLine
 		setupMethod.Decs.After = dst.EmptyLine
 		target.tree.Decls = append(target.tree.Decls, setupMethod)
@@ -949,7 +981,10 @@ func TestMain(m *testing.M) {
 		}
 		rewriteBody(m, false, packageNames["testing"], n)
 		m.fn.Recv = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.f)}, Type: &dst.StarExpr{X: dst.NewIdent(c.Fixture.Type)}}}}
-		prepend(m.fn.Body, helperCall(n))
+		if n.compact {
+			prependTestingParam(m.fn, n.t, packageNames["testing"])
+		}
+		prependHelper(m.fn.Body, n)
 		m.fn.Decs.Before = dst.EmptyLine
 		m.fn.Decs.After = dst.EmptyLine
 		target.tree.Decls = append(target.tree.Decls, m.fn)
@@ -965,14 +1000,16 @@ func TestMain(m *testing.M) {
 		m.fn.Type.Params = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.t)}, Type: &dst.StarExpr{X: qualified(packageNames["testing"], "T")}}}}
 		var prefix []dst.Stmt
 		if test.Parallel {
-			if startsParallel(m.fn.Body, n.t) {
+			if startsTestingCall(m.fn.Body, n.t, "Parallel") {
 				prefix = append(prefix, m.fn.Body.List[0])
 				m.fn.Body.List = m.fn.Body.List[1:]
 			} else {
 				prefix = append(prefix, parallelCall(n.t))
 			}
 		}
-		prefix = append(prefix, &dst.AssignStmt{Lhs: []dst.Expr{dst.NewIdent(n.f)}, Tok: token.DEFINE, Rhs: []dst.Expr{&dst.CallExpr{Fun: dst.NewIdent(c.Fixture.Constructor), Args: []dst.Expr{dst.NewIdent(n.t)}}}})
+		if !omitFixture {
+			prefix = append(prefix, &dst.AssignStmt{Lhs: []dst.Expr{dst.NewIdent(n.f)}, Tok: token.DEFINE, Rhs: []dst.Expr{&dst.CallExpr{Fun: dst.NewIdent(c.Fixture.Constructor), Args: []dst.Expr{dst.NewIdent(n.t)}}}})
+		}
 		usesFixture := false
 		dst.Inspect(m.fn.Body, func(node dst.Node) bool {
 			if id, ok := node.(*dst.Ident); ok && id.Name == n.f {
@@ -980,12 +1017,15 @@ func TestMain(m *testing.M) {
 			}
 			return true
 		})
-		if !usesFixture {
+		if !usesFixture && !omitFixture {
 			prefix = append(prefix, &dst.AssignStmt{Lhs: []dst.Expr{dst.NewIdent("_")}, Tok: token.ASSIGN, Rhs: []dst.Expr{dst.NewIdent(n.f)}})
 		}
 		prepend(m.fn.Body, prefix...)
 		m.fn.Decs.Before = dst.EmptyLine
 		m.fn.Decs.After = dst.EmptyLine
+		if omitFixture && test.Name == c.Tests[0].Name {
+			m.fn.Decs.Start = append(append(dst.Decorations{}, generatedType.Decs.Start...), m.fn.Decs.Start...)
+		}
 		target.tree.Decls = append(target.tree.Decls, m.fn)
 	}
 	for _, entry := range c.EntryPoints {
@@ -1141,14 +1181,17 @@ func qualified(pkg, name string) dst.Expr {
 func selector(x dst.Expr, name string) *dst.SelectorExpr {
 	return &dst.SelectorExpr{X: x, Sel: dst.NewIdent(name)}
 }
-func helperCall(n names) dst.Stmt {
-	return &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(selector(dst.NewIdent(n.f), "t"), "Helper")}}
+func prependHelper(body *dst.BlockStmt, n names) {
+	if n.compact && startsTestingCall(body, n.t, "Helper") {
+		return
+	}
+	prepend(body, &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(testingExpr(n, false), "Helper")}})
 }
 
 // testingExpr is the *testing.T a moved method should use: the test's own
 // parameter when the method is a test, otherwise the fixture's t field.
 func testingExpr(n names, test bool) dst.Expr {
-	if test {
+	if test || n.compact {
 		return dst.NewIdent(n.t)
 	}
 	return selector(dst.NewIdent(n.f), "t")
@@ -1158,7 +1201,10 @@ func testingExpr(n names, test bool) dst.Expr {
 // suite: f and t, unless a moved method already uses that name for something
 // else.
 type names struct {
-	f, t string
+	f, t            string
+	compact         bool
+	assert, require string
+	helpers         map[string]bool
 	// subSetup and subTeardown are set when the suite has SetupSubTest or
 	// TearDownSubTest, which every converted s.Run subtest calls.
 	subSetup, subTeardown bool
@@ -1203,6 +1249,9 @@ func pickNames(methods map[string]movedMethod) (names, error) {
 // { t.Parallel(); f := newFixture(t); f.Shared = 2 }.
 func prepend(body *dst.BlockStmt, stmts ...dst.Stmt) {
 	body.List = append(stmts, body.List...)
+	if len(body.List) == 0 {
+		return
+	}
 	for _, stmt := range body.List {
 		if decs := stmt.Decorations(); decs.Before == dst.None {
 			decs.Before = dst.NewLine
@@ -1228,7 +1277,7 @@ func paramName(ft *dst.FuncType) string {
 	}
 	return ""
 }
-func startsParallel(body *dst.BlockStmt, t string) bool {
+func startsTestingCall(body *dst.BlockStmt, t, method string) bool {
 	if body == nil || len(body.List) == 0 {
 		return false
 	}
@@ -1241,7 +1290,7 @@ func startsParallel(body *dst.BlockStmt, t string) bool {
 		return false
 	}
 	sel, ok := call.Fun.(*dst.SelectorExpr)
-	if !ok || sel.Sel.Name != "Parallel" {
+	if !ok || sel.Sel.Name != method {
 		return false
 	}
 	id, ok := sel.X.(*dst.Ident)
@@ -1358,6 +1407,9 @@ func rewriteBody(m movedMethod, test bool, testingName string, n names) {
 	refs := receiverReferences(m)
 	dstutil.Apply(m.fn.Body, func(cur *dstutil.Cursor) bool {
 		if call, ok := cur.Node().(*dst.CallExpr); ok {
+			if n.compact {
+				conciseCall(call, refs, n)
+			}
 			if sel, ok := call.Fun.(*dst.SelectorExpr); ok {
 				if id, ok := sel.X.(*dst.Ident); ok && refs[id] {
 					// s.Run(name, func() {...}) runs the callback as a subtest with
@@ -1368,12 +1420,23 @@ func rewriteBody(m movedMethod, test bool, testingName string, n names) {
 						lit.Type.Params = &dst.FieldList{List: []*dst.Field{{Names: []*dst.Ident{dst.NewIdent(n.t)}, Type: &dst.StarExpr{X: qualified(testingName, "T")}}}}
 						// Same order as testify: point at the subtest's t, run
 						// SetupSubTest, and defer TearDownSubTest.
-						stmts := []dst.Stmt{&dst.DeferStmt{Call: &dst.CallExpr{Fun: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "withT"), Args: []dst.Expr{dst.NewIdent(n.t)}}}}}
+						var stmts []dst.Stmt
+						if !n.compact {
+							stmts = append(stmts, &dst.DeferStmt{Call: &dst.CallExpr{Fun: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "withT"), Args: []dst.Expr{dst.NewIdent(n.t)}}}})
+						}
 						if n.subSetup {
-							stmts = append(stmts, &dst.ExprStmt{X: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "setupSubTest")}})
+							call := &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "setupSubTest")}
+							if n.compact {
+								call.Args = []dst.Expr{dst.NewIdent(n.t)}
+							}
+							stmts = append(stmts, &dst.ExprStmt{X: call})
 						}
 						if n.subTeardown {
-							stmts = append(stmts, &dst.DeferStmt{Call: &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "tearDownSubTest")}})
+							call := &dst.CallExpr{Fun: selector(dst.NewIdent(n.f), "tearDownSubTest")}
+							if n.compact {
+								call.Args = []dst.Expr{dst.NewIdent(n.t)}
+							}
+							stmts = append(stmts, &dst.DeferStmt{Call: call})
 						}
 						prepend(lit.Body, stmts...)
 						return true
@@ -1501,6 +1564,12 @@ func addStdImport(f *sourceFile, importPath string, name *dst.Ident) {
 }
 
 func finishImports(f *sourceFile) error {
+	empty := true
+	for _, d := range f.tree.Decls {
+		if g, ok := d.(*dst.GenDecl); !ok || g.Tok != token.IMPORT {
+			empty = false
+		}
+	}
 	// Print and reparse so go/parser's scope resolution tells a package
 	// qualifier from a local variable of the same name, such as queue.Push()
 	// on a local queue.
@@ -1528,10 +1597,14 @@ func finishImports(f *sourceFile) error {
 		if err != nil {
 			return err
 		}
-		if f.split || p == model.SuitePath {
+		if f.split || p == model.SuitePath || p == model.AssertPath || p == model.RequirePath {
 			name, err := importName(im)
 			if err != nil {
 				return err
+			}
+			// A moved dot import cannot be used in a file with no declarations.
+			if name == "." && f.split && empty {
+				continue
 			}
 			if name != "." && name != "_" && !used[name] {
 				continue

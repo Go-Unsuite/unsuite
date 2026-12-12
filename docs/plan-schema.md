@@ -35,6 +35,11 @@ A conversion has:
   only when every suite embedding it does.
   RewardsSuite and rewardsSuite both produce `rewardsFixture`,
   `newRewardsFixture`, and `rewardsShared`.
+  These names remain reserved when the rewriter omits a fixture and constructor
+  because the suite has no fields, hooks, or helpers and all receiver uses can
+  become direct calls. Other direct-call suites use a data-only fixture and
+  helpers take `t` explicitly. Forms requiring the original receiver context,
+  such as embedded bases or captured method values, retain assertion scaffolding.
 - `hooks`: objects with the original `method` and `target`, in SetupSuite,
   SetupTest, BeforeTest, TearDownSuite, TearDownTest, AfterTest order.
   - SetupSuite targets `suite_once`: it runs once, under the first test's `t`,

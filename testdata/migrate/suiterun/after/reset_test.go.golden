@@ -5,37 +5,23 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // resetFixture rebuilds its state per subtest by calling SetupTest itself.
 type resetFixture struct {
-	*assert.Assertions
-	t    *testing.T
 	seen []string
 }
 
 func newResetFixture(t *testing.T) *resetFixture {
 	t.Helper()
-	f := &resetFixture{Assertions: assert.New(t), t: t}
-	f.setupTest()
+	f := &resetFixture{}
+	f.setupTest(t)
 	return f
 }
 
-func (f *resetFixture) Require() *require.Assertions {
-	return require.New(f.t)
-}
-
-// withT points f at a subtest's t and returns a func that restores the parent's.
-func (f *resetFixture) withT(t *testing.T) func() {
-	assertions, parent := f.Assertions, f.t
-	f.Assertions, f.t = assert.New(t), t
-	return func() { f.Assertions, f.t = assertions, parent }
-}
-
-func (f *resetFixture) setupTest() {
-	f.t.Helper()
-	f.seen = []string{f.t.Name()}
+func (f *resetFixture) setupTest(t *testing.T) {
+	t.Helper()
+	f.seen = []string{t.Name()}
 }
 
 func TestReset_Reset(t *testing.T) {
@@ -43,10 +29,9 @@ func TestReset_Reset(t *testing.T) {
 	f := newResetFixture(t)
 	for _, name := range []string{"a", "b"} {
 		t.Run(name, func(t *testing.T) {
-			defer f.withT(t)()
-			f.setupTest()
-			f.Len(f.seen, 1)
-			f.True(strings.HasSuffix(f.seen[0], "/"+name))
+			f.setupTest(t)
+			assert.Len(t, f.seen, 1)
+			assert.True(t, strings.HasSuffix(f.seen[0], "/"+name))
 		})
 	}
 }

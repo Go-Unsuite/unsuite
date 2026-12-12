@@ -4,32 +4,25 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // clashFixture already uses f and t as local names.
 type clashFixture struct {
-	*assert.Assertions
-	t     *testing.T
 	total int
 }
 
 func newClashFixture(tt *testing.T) *clashFixture {
 	tt.Helper()
-	fx := &clashFixture{Assertions: assert.New(tt), t: tt}
+	fx := &clashFixture{}
 	f := 2
 	fx.total = f
 	return fx
-}
-
-func (fx *clashFixture) Require() *require.Assertions {
-	return require.New(fx.t)
 }
 
 func TestClash_Clash(tt *testing.T) {
 	tt.Parallel()
 	fx := newClashFixture(tt)
 	t := fx.total
-	fx.Equal(2, t)
-	fx.NotNil(tt)
+	assert.Equal(tt, 2, t)
+	assert.NotNil(tt, tt)
 }

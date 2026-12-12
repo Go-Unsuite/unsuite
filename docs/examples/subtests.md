@@ -59,7 +59,7 @@ suite CheckoutSuite (checkout_test.go:11:6) convertible=true
 Static analysis can miss problems hidden behind interfaces and reflection; --verify is the backstop.
 ```
 
-Text output for a suite test does not list `s.Run` callbacks. The rewrite still converts them. `withT` points the fixture at the subtest for the callback, then restores the parent. The callback does not get its own `t.Parallel()`.
+Text output for a suite test does not list `s.Run` callbacks. The rewrite still converts them. Assertions and helpers receive the subtest's `t` directly. The callback does not get its own `t.Parallel()`.
 
 ## Migrate
 
@@ -83,40 +83,26 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // checkoutFixture records the order of subtest hooks.
 type checkoutFixture struct {
-	*assert.Assertions
-	t   *testing.T
 	log []string
 }
 
 func newCheckoutFixture(t *testing.T) *checkoutFixture {
 	t.Helper()
-	f := &checkoutFixture{Assertions: assert.New(t), t: t}
+	f := &checkoutFixture{}
 	return f
 }
 
-func (f *checkoutFixture) Require() *require.Assertions {
-	return require.New(f.t)
+func (f *checkoutFixture) setupSubTest(t *testing.T) {
+	t.Helper()
+	f.log = append(f.log, "setup "+t.Name())
 }
 
-// withT points f at a subtest's t and returns a func that restores the parent's.
-func (f *checkoutFixture) withT(t *testing.T) func() {
-	assertions, parent := f.Assertions, f.t
-	f.Assertions, f.t = assert.New(t), t
-	return func() { f.Assertions, f.t = assertions, parent }
-}
-
-func (f *checkoutFixture) setupSubTest() {
-	f.t.Helper()
-	f.log = append(f.log, "setup "+f.t.Name())
-}
-
-func (f *checkoutFixture) tearDownSubTest() {
-	f.t.Helper()
+func (f *checkoutFixture) tearDownSubTest(t *testing.T) {
+	t.Helper()
 	f.log = append(f.log, "teardown")
 }
 
@@ -124,18 +110,17 @@ func TestCheckout_Order(t *testing.T) {
 	t.Parallel()
 	f := newCheckoutFixture(t)
 	t.Run("tax", func(t *testing.T) {
-		defer f.withT(t)()
-		f.setupSubTest()
-		defer f.tearDownSubTest()
+		f.setupSubTest(t)
+		defer f.tearDownSubTest(t)
 		f.log = append(f.log, "body")
 	})
-	f.Len(f.log, 3)
-	f.True(strings.HasSuffix(f.log[0], "/tax"), f.log[0])
-	f.Equal([]string{"body", "teardown"}, f.log[1:])
+	assert.Len(t, f.log, 3)
+	assert.True(t, strings.HasSuffix(f.log[0], "/tax"), f.log[0])
+	assert.Equal(t, []string{"body", "teardown"}, f.log[1:])
 }
 ```
 
-`s.Run` became `t.Run`. The callback receives the subtest's `t`. `withT` runs first, then `setupSubTest`, and `tearDownSubTest` is deferred, which is testify's order. `s.T().Name()` inside the hook became `f.t.Name()`, so the setup line still contains `/tax`.
+`s.Run` became `t.Run`. The callback passes the subtest's `t` to `setupSubTest` and defers `tearDownSubTest(t)`, preserving testify's order. `s.T().Name()` inside the hook became `t.Name()`, so the setup line still contains `/tax`. No stored test context or `withT` adapter is needed.
 
 `--parallelize` is not required for suite tests. It applies to ordinary `Test` functions. Those subtests are in [parallelize.md](parallelize.md) and [ordinary-subtests.md](ordinary-subtests.md).
 
@@ -168,14 +153,14 @@ Exit status 0. Stderr: `wrote 1 file`. The method stays on the fixture, unexport
 ```go
 func newResetFixture(t *testing.T) *resetFixture {
 	t.Helper()
-	f := &resetFixture{Assertions: assert.New(t), t: t}
-	f.setupTest()
+	f := &resetFixture{}
+	f.setupTest(t)
 	return f
 }
 
-func (f *resetFixture) setupTest() {
-	f.t.Helper()
-	f.seen = []string{f.t.Name()}
+func (f *resetFixture) setupTest(t *testing.T) {
+	t.Helper()
+	f.seen = []string{t.Name()}
 }
 
 func TestReset_Reset(t *testing.T) {
@@ -183,10 +168,9 @@ func TestReset_Reset(t *testing.T) {
 	f := newResetFixture(t)
 	for _, name := range []string{"a", "b"} {
 		t.Run(name, func(t *testing.T) {
-			defer f.withT(t)()
-			f.setupTest()
-			f.Len(f.seen, 1)
-			f.True(strings.HasSuffix(f.seen[0], "/"+name))
+			f.setupTest(t)
+			assert.Len(t, f.seen, 1)
+			assert.True(t, strings.HasSuffix(f.seen[0], "/"+name))
 		})
 	}
 }

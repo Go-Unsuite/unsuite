@@ -30,6 +30,67 @@ func migrationRepository(t *testing.T, samples ...string) string {
 
 const rewardsSample = "../../testdata/rewrite/rewards/before/rewards_test.go"
 
+func TestMigrateConciseFixtures(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	for _, sample := range []string{rewardsSample, "../../testdata/migrate/concise/sample_test.go"} {
+		t.Run(filepath.Base(filepath.Dir(sample)), func(t *testing.T) {
+			t.Parallel()
+			dir := migrationRepository(t, sample)
+			r := runUnsuite(t, binary, dir, "0", "migrate", "--write", "--verify")
+			requireCode(t, r, 0)
+			files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			for _, name := range files {
+				data, err := os.ReadFile(name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got += string(data)
+			}
+			for _, unwanted := range []string{"*assert.Assertions", "Require() *require.Assertions", "f.t", "withT", "t.Helper()\n\tt.Helper()"} {
+				if strings.Contains(string(got), unwanted) {
+					t.Errorf("unnecessary fixture scaffolding %q:\n%s", unwanted, got)
+				}
+			}
+			if sample == rewardsSample {
+				for _, want := range []string{"assert.NoError(t, err)", "require.NotZero(t, reward)", "f.AssertValidReward(t, reward)", "AssertValidReward(t *testing.T, reward int)"} {
+					if !strings.Contains(string(got), want) {
+						t.Errorf("concise output lacks %q:\n%s", want, got)
+					}
+				}
+			} else if strings.Contains(string(got), "bareFixture") || strings.Contains(string(got), "newBareFixture") {
+				t.Errorf("stateless tests need no fixture:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestMigratePreservesBoundFixtureContext(t *testing.T) {
+	t.Parallel()
+	dir := migrationRepository(t, "../../testdata/migrate/boundcontext/sample_test.go")
+	r := runUnsuite(t, buildUnsuite(t), dir, "0", "migrate", "--write", "--verify")
+	requireCode(t, r, 0)
+	for _, name := range []string{"bound_test.go", "shadow_test.go", "param_test.go", "field_test.go"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), "*assert.Assertions") {
+			t.Errorf("%s must preserve the bound assertion context:\n%s", name, data)
+		}
+	}
+	t.Run("dot import with a shadowed function", func(t *testing.T) {
+		t.Parallel()
+		dir := migrationRepository(t, "../../testdata/migrate/dotassertions/sample_test.go")
+		r := runUnsuite(t, buildUnsuite(t), dir, "0", "migrate", "--write", "--verify")
+		requireCode(t, r, 0)
+	})
+}
+
 func TestMigrateDryRunPrintsDiffWithoutWriting(t *testing.T) {
 	t.Parallel()
 	binary := buildUnsuite(t)
@@ -173,7 +234,7 @@ func TestMigrateAssertStdlib(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{`f.t.Errorf("reward = %v, want 7", reward)`, `t.Fatalf("reward is the zero value")`, "// close the connection\n\t\tif err := f.db.Close(); err != nil {"} {
+		for _, want := range []string{`t.Errorf("reward = %v, want 7", reward)`, `t.Fatalf("reward is the zero value")`, "// close the connection\n\t\tif err := f.db.Close(); err != nil {"} {
 			if !strings.Contains(string(got), want) {
 				t.Errorf("missing %q in:\n%s", want, got)
 			}
@@ -209,7 +270,7 @@ func TestMigrateAssertStdlib(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(got), "f.ElementsMatch(") || !strings.Contains(string(got), "if got := len([]int{1}); got != 1 {") {
+		if !strings.Contains(string(got), "assert.ElementsMatch(t,") || !strings.Contains(string(got), "if got := len([]int{1}); got != 1 {") {
 			t.Errorf("want ElementsMatch kept and Len rewritten:\n%s", got)
 		}
 	})

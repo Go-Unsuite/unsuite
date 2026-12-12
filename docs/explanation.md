@@ -44,7 +44,11 @@ Each stage reads the previous stage's value and does not reach back to edit it. 
 
 A suite method calls other methods on the receiver: helpers, `s.Equal`, `s.Require()`, `s.Run`, `s.T()`. Those calls have to land somewhere after the receiver is gone.
 
-The generated fixture is that somewhere. It embeds `*assert.Assertions`, holds `t`, and keeps the fields the suite had, except the embedded `suite.Suite`. Helpers stay methods on the fixture, so call sites change from `s.write(...)` to `f.write(...)` and nowhere else. `SetupTest` becomes the constructor. Cleanup hooks become `t.Cleanup` in registration order, which means they run in reverse: `AfterTest`, then `TearDownTest`, then a per-test `TearDownSuite`.
+For suites with direct receiver calls, the fixture keeps only the suite's data. Assertions become calls such as `assert.Equal(t, want, got)` and `require.NoError(t, err)`. Helpers stay methods and receive `t` as their first parameter. Subtests pass their own `t` to those helpers. A suite with no fields, hooks, or helpers needs no fixture or constructor.
+
+`SetupTest` becomes the constructor. Cleanup hooks become `t.Cleanup` in registration order, which means they run in reverse: `AfterTest`, then `TearDownTest`, then a per-test `TearDownSuite`.
+
+Embedded base suites, once-per-package setup, receiver values passed around, and captured method values retain the fixture's stored `t`, embedded `*assert.Assertions`, and `Require` adapter. These forms preserve the original receiver context. Closures that capture the receiver outside a direct `s.Run` callback also keep that context. A local variable shadowing an assertion package name keeps the original fixture form.
 
 `--style=functions` would lift those methods out to plain functions. It is reserved but unimplemented, and every migration requesting it fails before loading packages. The fixture style is the one the rewriter implements.
 

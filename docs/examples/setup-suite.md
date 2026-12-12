@@ -270,33 +270,26 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // sessionFixture keeps files in a temporary directory.
 // TempDir is tied to one test, so this setup cannot run once for the package.
 type sessionFixture struct {
-	*assert.Assertions
-	t   *testing.T
 	dir string
 }
 
 func newSessionFixture(t *testing.T) *sessionFixture {
 	t.Helper()
-	f := &sessionFixture{Assertions: assert.New(t), t: t}
-	f.dir = f.t.TempDir()
+	f := &sessionFixture{}
+	f.dir = t.TempDir()
 	return f
-}
-
-func (f *sessionFixture) Require() *require.Assertions {
-	return require.New(f.t)
 }
 
 func TestSession_Dir(t *testing.T) {
 	t.Parallel()
 	f := newSessionFixture(t)
-	f.NotEmpty(f.dir)
-	f.DirExists(f.dir)
+	assert.NotEmpty(t, f.dir)
+	assert.DirExists(t, f.dir)
 }
 ```
 

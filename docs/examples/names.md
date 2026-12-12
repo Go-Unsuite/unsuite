@@ -1,26 +1,17 @@
 # Names the rewrite produces
 
-The stem drops a final `Suite`, then a final `Test`. The fixture's first letter is lower. A leading acronym follows Go's usual spelling in the fixture type and the file name. The constructor in this run kept the acronym's capitals.
+The stem drops a final `Suite`, then a final `Test`. The fixture's first letter is lower. A leading acronym follows Go's usual spelling in the fixture type and the file name. Constructor names keep the acronym's capitals. These fixture and constructor names are reserved by the plan, but omitted from the output when a suite needs neither.
 
 Each suite below has one method, `TestGrantsReward` or `TestGet`, and one assertion. They lived in separate packages of one module so the generated names would not collide. The command was `unsuite migrate --json --write --verify ./...`. Exit status 1, because the clash package below stayed unchanged. Stderr was empty. `assertions` was `[]`.
 
-| Suite | File unsuite wrote | Fixture | Constructor | Test |
+| Suite | File unsuite wrote | Reserved fixture | Reserved constructor | Test |
 | --- | --- | --- | --- | --- |
 | `RewardsSuite` | `rewards/rewards_test.go`, rewritten in place | `rewardsFixture` | `newRewardsFixture` | `TestRewards_GrantsReward` |
 | `ProviderRepositoryTestSuite` | `repo/provider_repository_test.go`. `repo/repo_test.go` was deleted | `providerRepositoryFixture` | `newProviderRepositoryFixture` | `TestProviderRepository_GrantsReward` |
 | `rewardsSuite` | `lower/rewards_test.go`. `lower/lower_test.go` was deleted | `rewardsFixture` | `newRewardsFixture` | `TestRewards_GrantsReward` |
 | `HTTPClientSuite` | `httpclient/http_client_test.go`. `httpclient/client_test.go` was deleted | `httpClientFixture` | `newHTTPClientFixture` | `TestHTTPClient_Get` |
 
-`HTTPClientSuite` is the acronym case. The written declarations:
-
-```go
-type httpClientFixture struct {
-	*assert.Assertions
-	t *testing.T
-}
-
-func newHTTPClientFixture(t *testing.T) *httpClientFixture {
-```
+These suites contain only assertions, so their generated files contain plain test functions without fixtures or constructors. `HTTPClientSuite` is the acronym case. Its test starts:
 
 ```go
 func TestHTTPClient_Get(t *testing.T) {

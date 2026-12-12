@@ -567,6 +567,7 @@ var layout = template.Must(template.New("page").Funcs(template.FuncMap{
   <footer class="foot">
     <div class="wrap">
       <p><a href="{{.Repo}}">github.com/Go-Unsuite/unsuite</a></p>
+      <p>&copy; 2026 mchau. Licensed under the <a href="{{.Repo}}/blob/main/LICENSE">MIT License</a>.</p>
     </div>
   </footer>
 </body>

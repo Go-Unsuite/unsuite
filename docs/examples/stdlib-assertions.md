@@ -36,8 +36,8 @@ unsuite migrate --write --verify --assert=stdlib .
 Exit status 1. The suite was written. Stderr:
 
 ```text
-kept assert.ElementsMatch (price_test.go:30:2): no standard library form gives the same result; rewrite it by hand or keep testify
-kept assert.Nil (price_test.go:32:2): Nil on any also treats a typed nil inside an interface as nil, which == nil does not
+kept assert.ElementsMatch (price_test.go:18:2): no standard library form gives the same result; rewrite it by hand or keep testify
+kept assert.Nil (price_test.go:20:2): Nil on any also treats a typed nil inside an interface as nil, which == nil does not
 wrote 1 file
 ```
 
@@ -56,20 +56,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-type priceFixture struct {
-	*assert.Assertions
-	t *testing.T
-}
-
-func newPriceFixture(t *testing.T) *priceFixture {
-	t.Helper()
-	f := &priceFixture{Assertions: assert.New(t), t: t}
-	return f
-}
-
 func TestPrice_Cents(t *testing.T) {
 	t.Parallel()
-	f := newPriceFixture(t)
 	cents := 250
 	if cents != 250 {
 		t.Errorf("cents = %v, want 250", cents)
@@ -77,13 +65,13 @@ func TestPrice_Cents(t *testing.T) {
 	if cents <= 0 {
 		t.Fatalf("cents = %v, want > 0", cents)
 	}
-	f.ElementsMatch([]string{"mug", "pen"}, []string{"pen", "mug"})
+	assert.ElementsMatch(t, []string{"mug", "pen"}, []string{"pen", "mug"})
 	var missing any
-	f.Nil(missing)
+	assert.Nil(t, missing)
 }
 ```
 
-The fixture still embeds `*assert.Assertions`, because two calls remain. When every assertion on a fixture is rewritten, that embed and the `Require` method are removed. Without `--assert=stdlib`, `s.Equal` stays `f.Equal`. The default is `assert=testify`.
+This suite has no state or helpers, so the output needs no fixture. The two remaining assertions use testify's package functions directly. Without `--assert=stdlib`, `s.Equal` becomes `assert.Equal(t, ...)`. The default is `assert=testify`.
 
 ## Other comparison forms
 
@@ -133,22 +121,21 @@ unsuite migrate --write --verify --assert=stdlib .
 Exit status 1. Stderr:
 
 ```text
-kept assert.ElementsMatch (forms_test.go:58:2): no standard library form gives the same result; rewrite it by hand or keep testify
-kept assert.JSONEq (forms_test.go:59:2): no standard library form gives the same result; rewrite it by hand or keep testify
-kept assert.Eventually (forms_test.go:60:2): no standard library form gives the same result; rewrite it by hand or keep testify
-kept assert.Nil (forms_test.go:62:2): Nil on any also treats a typed nil inside an interface as nil, which == nil does not
-kept assert.Equal (forms_test.go:64:2): the rewrite binds got, which would hide the got the assertion also uses
+kept assert.ElementsMatch (forms_test.go:44:2): no standard library form gives the same result; rewrite it by hand or keep testify
+kept assert.JSONEq (forms_test.go:45:2): no standard library form gives the same result; rewrite it by hand or keep testify
+kept assert.Eventually (forms_test.go:46:2): no standard library form gives the same result; rewrite it by hand or keep testify
+kept assert.Nil (forms_test.go:48:2): Nil on any also treats a typed nil inside an interface as nil, which == nil does not
+kept assert.Equal (forms_test.go:50:2): the rewrite binds got, which would hide the got the assertion also uses
 wrote 2 files
 ```
 
 Each position is the line of the kept call in the written `forms_test.go`.
 
-`FormsSuite` stayed in `forms_test.go` and still embeds `*assert.Assertions`, because those five calls remain. `if !s.True(true)` was rewritten. It was not left as testify:
+`FormsSuite` stayed in `forms_test.go`. Its five remaining assertions use testify package functions; it needs no fixture. `if !s.True(true)` was rewritten. It was not left as testify:
 
 ```go
 func TestForms_BoolLeft(t *testing.T) {
 	t.Parallel()
-	newFormsFixture(t)
 	if !true {
 		t.Errorf("true is false")
 		return
@@ -182,22 +169,11 @@ if err := os.WriteFile(filepath.Join(dir, "x"), nil, 0o600); err != nil {
 }
 ```
 
-`CleanSuite` moved to `clean_test.go`. Every assertion on it was rewritten, so the fixture has no `*assert.Assertions` and no `Require` method:
+`CleanSuite` moved to `clean_test.go`. It has no state, hooks, or helpers, so only the test remains:
 
 ```go
-type cleanFixture struct {
-	t *testing.T
-}
-
-func newCleanFixture(t *testing.T) *cleanFixture {
-	t.Helper()
-	f := &cleanFixture{t: t}
-	return f
-}
-
 func TestClean_One(t *testing.T) {
 	t.Parallel()
-	newCleanFixture(t)
 	if 1 != 1 {
 		t.Errorf("1 = 1, want 1")
 	}
