@@ -2,7 +2,7 @@
   "schema": 1,
   "files": [
     {
-      "package": "github.com/mchau/unsuite/testdata/plan/collision",
+      "package": "github.com/Go-Unsuite/unsuite/testdata/plan/collision",
       "path": "testdata/plan/collision/sample_test.go",
       "suites": [
         {

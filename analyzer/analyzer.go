@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	safety "github.com/mchau/unsuite/internal/analysis"
-	"github.com/mchau/unsuite/internal/load"
-	"github.com/mchau/unsuite/internal/model"
+	safety "github.com/Go-Unsuite/unsuite/internal/analysis"
+	"github.com/Go-Unsuite/unsuite/internal/load"
+	"github.com/Go-Unsuite/unsuite/internal/model"
 	"golang.org/x/tools/go/analysis"
 )
 

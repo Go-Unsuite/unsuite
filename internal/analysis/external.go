@@ -13,7 +13,7 @@ import (
 	"github.com/malikov73/flakylint/analyzers/maporder"
 	"github.com/malikov73/flakylint/analyzers/parallelglobal"
 	"github.com/malikov73/flakylint/analyzers/sleepassert"
-	"github.com/mchau/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/model"
 	goanalysis "golang.org/x/tools/go/analysis"
 )
 

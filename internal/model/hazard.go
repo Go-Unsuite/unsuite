@@ -6,7 +6,7 @@ import (
 	"go/types"
 	"go/version"
 
-	"github.com/mchau/unsuite/internal/load"
+	"github.com/Go-Unsuite/unsuite/internal/load"
 )
 
 // parallelHazard reports why a t.Run callback must not gain t.Parallel(), or

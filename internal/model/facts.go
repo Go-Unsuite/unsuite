@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/mchau/unsuite/internal/load"
+	"github.com/Go-Unsuite/unsuite/internal/load"
 )
 
 // PackageFacts retains typed syntax for safety analysis, including declarations

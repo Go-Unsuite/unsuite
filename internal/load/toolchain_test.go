@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	_ "github.com/mchau/unsuite/internal/testutil"
+	_ "github.com/Go-Unsuite/unsuite/internal/testutil"
 )
 
 func TestCheckToolchainRejectsOnlyNewerLanguageVersions(t *testing.T) {

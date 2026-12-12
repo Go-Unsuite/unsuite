@@ -2,13 +2,13 @@ package model_test
 
 import (
 	"context"
-	_ "github.com/mchau/unsuite/internal/testutil"
+	_ "github.com/Go-Unsuite/unsuite/internal/testutil"
 	"path/filepath"
 	"reflect"
 	"testing"
 
-	"github.com/mchau/unsuite/internal/load"
-	"github.com/mchau/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/load"
+	"github.com/Go-Unsuite/unsuite/internal/model"
 )
 
 func TestAC2_ExactFieldAccessAndMethodCalls(t *testing.T) {
@@ -117,7 +117,7 @@ func TestAC1_ExternalEntryPointRetainsSubtests(t *testing.T) {
 		t.Fatalf("S entry points = %v, want only TestX", s.EntryPoints)
 	}
 	entry := s.EntryPoints[0]
-	if entry.Package != "github.com/mchau/unsuite/testdata/discovery/external_test" {
+	if entry.Package != "github.com/Go-Unsuite/unsuite/testdata/discovery/external_test" {
 		t.Errorf("TestX package = %q, want external test package", entry.Package)
 	}
 	if len(entry.Subtests) != 1 || entry.Subtests[0].Name != "outer" {

@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mchau/unsuite/internal/load"
-	"github.com/mchau/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/load"
+	"github.com/Go-Unsuite/unsuite/internal/model"
 	"golang.org/x/mod/modfile"
 	goanalysis "golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"

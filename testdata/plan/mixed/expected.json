@@ -2,7 +2,7 @@
   "schema": 1,
   "files": [
     {
-      "package": "github.com/mchau/unsuite/testdata/plan/mixed",
+      "package": "github.com/Go-Unsuite/unsuite/testdata/plan/mixed",
       "path": "testdata/plan/mixed/sample_test.go",
       "suites": [
         {
@@ -57,7 +57,7 @@
             "entry_points": [
               {
                 "name": "TestMixedSuite",
-                "package": "github.com/mchau/unsuite/testdata/plan/mixed",
+                "package": "github.com/Go-Unsuite/unsuite/testdata/plan/mixed",
                 "position": "testdata/plan/mixed/sample_test.go:15:1",
                 "subtests": null
               }

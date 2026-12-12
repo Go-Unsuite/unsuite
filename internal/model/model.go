@@ -14,7 +14,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/mchau/unsuite/internal/load"
+	"github.com/Go-Unsuite/unsuite/internal/load"
 )
 
 // Position identifies a declaration or call. File is relative to the working

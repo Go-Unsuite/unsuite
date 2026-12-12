@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/mchau/unsuite/internal/testutil" // accepts the repository-wide -update flag
-	"github.com/mchau/unsuite/internal/verify"
+	_ "github.com/Go-Unsuite/unsuite/internal/testutil" // accepts the repository-wide -update flag
+	"github.com/Go-Unsuite/unsuite/internal/verify"
 )
 
 const (

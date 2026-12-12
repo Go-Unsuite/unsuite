@@ -1,4 +1,4 @@
-module github.com/mchau/unsuite
+module github.com/Go-Unsuite/unsuite
 
 go 1.26
 

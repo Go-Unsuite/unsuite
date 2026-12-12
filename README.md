@@ -9,7 +9,7 @@ unsuite rewrites [testify](https://github.com/stretchr/testify) suite tests into
 ## Install
 
 ```sh
-go install github.com/mchau/unsuite/cmd/unsuite@latest
+go install github.com/Go-Unsuite/unsuite/cmd/unsuite@latest
 ```
 
 From a clone of this repository:

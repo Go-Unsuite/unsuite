@@ -4,7 +4,7 @@ import (
 	"go/ast"
 	"go/types"
 
-	"github.com/mchau/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/model"
 )
 
 // tCallsSafeInSetup are testing.T methods SetupSuite may call through s.T()

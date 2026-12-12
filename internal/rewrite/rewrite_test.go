@@ -13,12 +13,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mchau/unsuite/internal/analysis"
-	"github.com/mchau/unsuite/internal/load"
-	"github.com/mchau/unsuite/internal/model"
-	"github.com/mchau/unsuite/internal/plan"
-	"github.com/mchau/unsuite/internal/rewrite"
-	"github.com/mchau/unsuite/internal/testutil"
+	"github.com/Go-Unsuite/unsuite/internal/analysis"
+	"github.com/Go-Unsuite/unsuite/internal/load"
+	"github.com/Go-Unsuite/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/plan"
+	"github.com/Go-Unsuite/unsuite/internal/rewrite"
+	"github.com/Go-Unsuite/unsuite/internal/testutil"
 )
 
 func root(t *testing.T) string {

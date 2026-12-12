@@ -2,8 +2,8 @@ package load_test
 
 import (
 	"context"
-	"github.com/mchau/unsuite/internal/load"
-	_ "github.com/mchau/unsuite/internal/testutil"
+	"github.com/Go-Unsuite/unsuite/internal/load"
+	_ "github.com/Go-Unsuite/unsuite/internal/testutil"
 	"go/ast"
 	"go/types"
 	"path/filepath"

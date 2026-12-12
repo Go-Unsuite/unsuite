@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	_ "github.com/mchau/unsuite/internal/testutil"
+	_ "github.com/Go-Unsuite/unsuite/internal/testutil"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -1656,7 +1656,7 @@ func TestAC3_ExactRepeatableTrustOnlySuppressesUnknownPackageWarnings(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg := "github.com/mchau/unsuite/testdata/analyze/safetyexternal"
+	pkg := "github.com/Go-Unsuite/unsuite/testdata/analyze/safetyexternal"
 	analyze := func(sample string, trust ...string) map[string]any {
 		t.Helper()
 		args := []string{"analyze", "--json"}
@@ -1673,7 +1673,7 @@ func TestAC3_ExactRepeatableTrustOnlySuppressesUnknownPackageWarnings(t *testing
 		}
 		return publicReport(t, r)
 	}
-	for _, trust := range [][]string{nil, {"github.com/mchau/unsuite/testdata/analyze"}, {pkg + "/child"}} {
+	for _, trust := range [][]string{nil, {"github.com/Go-Unsuite/unsuite/testdata/analyze"}, {pkg + "/child"}} {
 		report := analyze("safetytrust", trust...)
 		safetyFinding(t, report, "P007", "", "TestDirect", "", safetyCallPosition(t, "safetytrust", "func TestDirect(", "external.Touch"), pkg, "", "")
 		safetyFinding(t, report, "P007", "", "TestHelper", "", safetyCallPosition(t, "safetytrust", "func helper(", "external.Touch"), pkg, "", "helper")

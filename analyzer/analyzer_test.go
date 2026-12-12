@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mchau/unsuite/analyzer"
-	_ "github.com/mchau/unsuite/internal/testutil"
+	"github.com/Go-Unsuite/unsuite/analyzer"
+	_ "github.com/Go-Unsuite/unsuite/internal/testutil"
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 )

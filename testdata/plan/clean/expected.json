@@ -2,7 +2,7 @@
   "schema": 1,
   "files": [
     {
-      "package": "github.com/mchau/unsuite/testdata/plan/clean",
+      "package": "github.com/Go-Unsuite/unsuite/testdata/plan/clean",
       "path": "testdata/plan/clean/sample_test.go",
       "suites": [
         {
@@ -80,7 +80,7 @@
             "entry_points": [
               {
                 "name": "TestRewardsSuite",
-                "package": "github.com/mchau/unsuite/testdata/plan/clean",
+                "package": "github.com/Go-Unsuite/unsuite/testdata/plan/clean",
                 "position": "testdata/plan/clean/sample_test.go:17:1",
                 "subtests": null
               }

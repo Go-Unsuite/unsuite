@@ -111,7 +111,7 @@ go build -o unsuitevet ./cmd/unsuite-vet
 go vet -vettool="$PWD/unsuitevet" ./...
 ```
 
-The pass reports P001, P002, P004, and P006 through P013. Suite-conversion rules (R001 through R006), flakylint, and testifylint run only in `unsuite analyze`. A golangci-lint integration should use the analyzer named `unsuite` from `github.com/mchau/unsuite/analyzer`.
+The pass reports P001, P002, P004, and P006 through P013. Suite-conversion rules (R001 through R006), flakylint, and testifylint run only in `unsuite analyze`. A golangci-lint integration should use the analyzer named `unsuite` from `github.com/Go-Unsuite/unsuite/analyzer`.
 
 ## How to migrate with an agent
 
@@ -144,4 +144,4 @@ load packages: err: exit status 1: stderr: go: go.mod requires go >= 1.99 (runni
 
 `1.99` was written into that `go.mod` to force the failure. The same wrapper appears for any version the `go` command rejects.
 
-Separately, unsuite compares `go env GOVERSION` with the Go that compiled the binary. When the selected toolchain is newer, loading stops before any rewrite. The error names both versions and tells you to rebuild, for example `GOTOOLCHAIN=go1.27 go install github.com/mchau/unsuite/cmd/unsuite@latest`. Use the version the error names. That second message is the text the tool formats. It was not captured from a run with two toolchains.
+Separately, unsuite compares `go env GOVERSION` with the Go that compiled the binary. When the selected toolchain is newer, loading stops before any rewrite. The error names both versions and tells you to rebuild, for example `GOTOOLCHAIN=go1.27 go install github.com/Go-Unsuite/unsuite/cmd/unsuite@latest`. Use the version the error names. That second message is the text the tool formats. It was not captured from a run with two toolchains.

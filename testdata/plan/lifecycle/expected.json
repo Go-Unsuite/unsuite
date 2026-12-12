@@ -2,7 +2,7 @@
   "schema": 1,
   "files": [
     {
-      "package": "github.com/mchau/unsuite/testdata/plan/lifecycle",
+      "package": "github.com/Go-Unsuite/unsuite/testdata/plan/lifecycle",
       "path": "testdata/plan/lifecycle/sample_test.go",
       "suites": [
         {
@@ -97,7 +97,7 @@
             "entry_points": [
               {
                 "name": "TestLifecycleSuite",
-                "package": "github.com/mchau/unsuite/testdata/plan/lifecycle",
+                "package": "github.com/Go-Unsuite/unsuite/testdata/plan/lifecycle",
                 "position": "testdata/plan/lifecycle/sample_test.go:18:1",
                 "subtests": null
               }

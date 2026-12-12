@@ -3,7 +3,7 @@ package external_test
 import (
 	"testing"
 
-	x "github.com/mchau/unsuite/testdata/discovery/external"
+	x "github.com/Go-Unsuite/unsuite/testdata/discovery/external"
 	"github.com/stretchr/testify/suite"
 )
 

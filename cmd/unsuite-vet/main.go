@@ -4,7 +4,7 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
-	"github.com/mchau/unsuite/analyzer"
+	"github.com/Go-Unsuite/unsuite/analyzer"
 	"golang.org/x/tools/go/analysis/singlechecker"
 	"io"
 	"os"

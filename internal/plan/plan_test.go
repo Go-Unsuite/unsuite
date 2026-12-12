@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	_ "github.com/mchau/unsuite/internal/testutil"
+	_ "github.com/Go-Unsuite/unsuite/internal/testutil"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,10 +12,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mchau/unsuite/internal/analysis"
-	"github.com/mchau/unsuite/internal/load"
-	"github.com/mchau/unsuite/internal/model"
-	"github.com/mchau/unsuite/internal/plan"
+	"github.com/Go-Unsuite/unsuite/internal/analysis"
+	"github.com/Go-Unsuite/unsuite/internal/load"
+	"github.com/Go-Unsuite/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/plan"
 )
 
 func input(t *testing.T, samples ...string) (*model.Report, *analysis.Report) {

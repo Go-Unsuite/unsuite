@@ -1,7 +1,7 @@
 package safetytrust
 
 import (
-	external "github.com/mchau/unsuite/testdata/analyze/safetyexternal"
+	external "github.com/Go-Unsuite/unsuite/testdata/analyze/safetyexternal"
 	"github.com/stretchr/testify/suite"
 	"testing"
 )

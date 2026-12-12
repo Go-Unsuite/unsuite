@@ -2,7 +2,7 @@
   "schema": 1,
   "files": [
     {
-      "package": "github.com/mchau/unsuite/testdata/plan/subtesthook",
+      "package": "github.com/Go-Unsuite/unsuite/testdata/plan/subtesthook",
       "path": "testdata/plan/subtesthook/sample_test.go",
       "suites": [
         {
@@ -46,7 +46,7 @@
             "entry_points": [
               {
                 "name": "TestSubtestSuite",
-                "package": "github.com/mchau/unsuite/testdata/plan/subtesthook",
+                "package": "github.com/Go-Unsuite/unsuite/testdata/plan/subtesthook",
                 "position": "testdata/plan/subtesthook/sample_test.go:12:1",
                 "subtests": null
               }

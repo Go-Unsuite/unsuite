@@ -51,7 +51,7 @@ in the module cache and listed in `factory/trust/registry.yaml`.
 `go test ./...` skips `testdata/`, so fixtures there are only loaded by tests.
 
 Every test package must accept `go test ./... -update`, so a new test package
-needs `import _ "github.com/mchau/unsuite/internal/testutil"`.
+needs `import _ "github.com/Go-Unsuite/unsuite/internal/testutil"`.
 
 ## Add a rule
 

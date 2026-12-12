@@ -17,8 +17,8 @@ import (
 	"github.com/dave/dst"
 	"github.com/dave/dst/decorator"
 	"github.com/dave/dst/dstutil"
-	"github.com/mchau/unsuite/internal/model"
-	"github.com/mchau/unsuite/internal/plan"
+	"github.com/Go-Unsuite/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/plan"
 )
 
 // Result contains the complete source set after applying a plan, including

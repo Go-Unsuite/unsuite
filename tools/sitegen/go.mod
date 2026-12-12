@@ -1,4 +1,4 @@
-module github.com/mchau/unsuite/tools/sitegen
+module github.com/Go-Unsuite/unsuite/tools/sitegen
 
 go 1.26
 

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/mchau/unsuite/internal/testutil"
+	_ "github.com/Go-Unsuite/unsuite/internal/testutil"
 )
 
 func TestSiteNavigationAndOutline(t *testing.T) {

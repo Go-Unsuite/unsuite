@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mchau/unsuite/internal/analysis"
-	"github.com/mchau/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/analysis"
+	"github.com/Go-Unsuite/unsuite/internal/model"
 )
 
 func TestSummaryGroupsWithoutLosingSubjects(t *testing.T) {

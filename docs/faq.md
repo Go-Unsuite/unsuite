@@ -25,7 +25,7 @@ Fix the load error, or narrow the pattern to the packages that load.
 unsuite must be built with a Go at least as new as the module it reads. Both failures are exit status 2. The captured `go.mod` error, and the message unsuite prints when its own toolchain is older, are in [how-to.md](how-to.md). Rebuild with the module's toolchain or a newer one:
 
 ```sh
-GOTOOLCHAIN=go1.27 go install github.com/mchau/unsuite/cmd/unsuite@latest
+GOTOOLCHAIN=go1.27 go install github.com/Go-Unsuite/unsuite/cmd/unsuite@latest
 ```
 
 Use the version the error names.

@@ -15,12 +15,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mchau/unsuite/internal/load"
-	"github.com/mchau/unsuite/internal/model"
-	"github.com/mchau/unsuite/internal/plan"
-	"github.com/mchau/unsuite/internal/rewrite"
-	"github.com/mchau/unsuite/internal/stdlib"
-	"github.com/mchau/unsuite/internal/verify"
+	"github.com/Go-Unsuite/unsuite/internal/load"
+	"github.com/Go-Unsuite/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/plan"
+	"github.com/Go-Unsuite/unsuite/internal/rewrite"
+	"github.com/Go-Unsuite/unsuite/internal/stdlib"
+	"github.com/Go-Unsuite/unsuite/internal/verify"
 	"github.com/pmezard/go-difflib/difflib"
 )
 

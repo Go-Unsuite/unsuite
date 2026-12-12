@@ -3,7 +3,7 @@ package ownpass
 import (
 	"bytes"
 	"database/sql"
-	external "github.com/mchau/unsuite/testdata/analyze/safetyexternal"
+	external "github.com/Go-Unsuite/unsuite/testdata/analyze/safetyexternal"
 	"github.com/stretchr/testify/suite"
 	"os"
 	"testing"

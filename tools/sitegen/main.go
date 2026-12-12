@@ -34,7 +34,7 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-const repo = "https://github.com/mchau/unsuite"
+const repo = "https://github.com/Go-Unsuite/unsuite"
 
 type page struct {
 	Source         string // slash path from the repository root, e.g. docs/cli.md
@@ -340,7 +340,7 @@ func discovery(out, base string, pages []*page) error {
 	// llms.txt (llmstxt.org): a summary and a link to the Markdown of each page.
 	var llms, full strings.Builder
 	llms.WriteString("# unsuite\n\n> unsuite rewrites testify suite tests into plain Go tests. Each test gets its own fixture, and t.Parallel() is added only where the safety rules allow it.\n\n")
-	llms.WriteString("Install: `go install github.com/mchau/unsuite/cmd/unsuite@latest`. Source: " + repo + "\n\n## Docs\n\n")
+	llms.WriteString("Install: `go install github.com/Go-Unsuite/unsuite/cmd/unsuite@latest`. Source: " + repo + "\n\n## Docs\n\n")
 	for _, p := range pages {
 		fmt.Fprintf(&llms, "- [%s](%s/%s): %s\n", p.Title, base, p.Source, p.Description)
 		fmt.Fprintf(&full, "<!-- %s/%s -->\n\n%s\n\n", base, p.Source, bytes.TrimSpace(p.markdown))
@@ -566,7 +566,7 @@ var layout = template.Must(template.New("page").Funcs(template.FuncMap{
   </main>
   <footer class="foot">
     <div class="wrap">
-      <p><a href="{{.Repo}}">github.com/mchau/unsuite</a></p>
+      <p><a href="{{.Repo}}">github.com/Go-Unsuite/unsuite</a></p>
     </div>
   </footer>
 </body>

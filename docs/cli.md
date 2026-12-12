@@ -18,7 +18,7 @@ unsuite analyze --json ./pkg/...
 unsuite migrate --write --verify --suite='^Store' ./...
 ```
 
-Build from this repository with `go build -o unsuite ./cmd/unsuite`, or install with `go install github.com/mchau/unsuite/cmd/unsuite@latest`.
+Build from this repository with `go build -o unsuite ./cmd/unsuite`, or install with `go install github.com/Go-Unsuite/unsuite/cmd/unsuite@latest`.
 
 ## Commands
 
@@ -140,7 +140,7 @@ P001 (environment) and P002 (working directory) are still reported inside truste
 
 ## go vet
 
-The module `github.com/mchau/unsuite/analyzer` exports `Analyzer`, a `golang.org/x/tools/go/analysis` pass named `unsuite`. It runs the active own rules: P001, P002, P004, and P006 through P013. It does not run the R rules, flakylint, or testifylint. Those run inside `unsuite analyze`.
+The module `github.com/Go-Unsuite/unsuite/analyzer` exports `Analyzer`, a `golang.org/x/tools/go/analysis` pass named `unsuite`. It runs the active own rules: P001, P002, P004, and P006 through P013. It does not run the R rules, flakylint, or testifylint. Those run inside `unsuite analyze`.
 
 ```sh
 go build -o unsuitevet ./cmd/unsuite-vet
@@ -183,8 +183,8 @@ The command is the supported interface. The stage packages under `internal/` can
 
 | Import | Use |
 | --- | --- |
-| `github.com/mchau/unsuite/analyzer` | The `analysis.Analyzer` for `go vet` and golangci-lint |
-| `github.com/mchau/unsuite/cmd/unsuite` | The command `main` |
+| `github.com/Go-Unsuite/unsuite/analyzer` | The `analysis.Analyzer` for `go vet` and golangci-lint |
+| `github.com/Go-Unsuite/unsuite/cmd/unsuite` | The command `main` |
 
 JSON documents from `analyze` and `migrate` are the stable output. A breaking change increments `schema`.
 

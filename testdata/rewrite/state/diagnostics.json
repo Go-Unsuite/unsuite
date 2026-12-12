@@ -1,6 +1,6 @@
 [
   {
-    "package": "github.com/mchau/unsuite/testdata/rewrite/state/before",
+    "package": "github.com/Go-Unsuite/unsuite/testdata/rewrite/state/before",
     "suite": "LegacySuite",
     "position": "legacy_test.go:9:6",
     "reasons": [

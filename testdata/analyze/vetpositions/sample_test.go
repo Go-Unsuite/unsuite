@@ -1,7 +1,7 @@
 package vetpositions
 
 import (
-	"github.com/mchau/unsuite/testdata/analyze/vetpositions/helper"
+	"github.com/Go-Unsuite/unsuite/testdata/analyze/vetpositions/helper"
 	"testing"
 )
 

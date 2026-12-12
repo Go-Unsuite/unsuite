@@ -460,7 +460,7 @@ func TestBrokenAndExcludedPackagesDoNotStopTheRun(t *testing.T) {
 		}
 	}
 	text := runUnsuite(t, binary, dir, "0", "migrate", "./...")
-	if !strings.Contains(text.stderr, "skipped package github.com/mchau/unsuite/broken: it does not load:") {
+	if !strings.Contains(text.stderr, "skipped package github.com/Go-Unsuite/unsuite/broken: it does not load:") {
 		t.Errorf("text output must name the skipped package:\n%s", text.stderr)
 	}
 }

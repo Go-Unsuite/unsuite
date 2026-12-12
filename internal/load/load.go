@@ -164,5 +164,5 @@ func checkToolchain(target, built string) error {
 	if version.Compare(version.Lang(target), version.Lang(built)) <= 0 {
 		return nil
 	}
-	return fmt.Errorf("this module builds with %s, but unsuite was built with %s and cannot read newer Go; rebuild unsuite with %s or later, for example GOTOOLCHAIN=%s go install github.com/mchau/unsuite/cmd/unsuite@latest", target, built, version.Lang(target), target)
+	return fmt.Errorf("this module builds with %s, but unsuite was built with %s and cannot read newer Go; rebuild unsuite with %s or later, for example GOTOOLCHAIN=%s go install github.com/Go-Unsuite/unsuite/cmd/unsuite@latest", target, built, version.Lang(target), target)
 }

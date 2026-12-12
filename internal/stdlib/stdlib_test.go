@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mchau/unsuite/internal/stdlib"
-	"github.com/mchau/unsuite/internal/testutil"
+	"github.com/Go-Unsuite/unsuite/internal/stdlib"
+	"github.com/Go-Unsuite/unsuite/internal/testutil"
 )
 
 // TestGoldens rewrites testdata/stdlib/<case>/before and compares each file

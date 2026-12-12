@@ -12,7 +12,7 @@ By the end you can run `unsuite migrate` on a package and read the file it write
 Install the command:
 
 ```sh
-go install github.com/mchau/unsuite/cmd/unsuite@latest
+go install github.com/Go-Unsuite/unsuite/cmd/unsuite@latest
 ```
 
 From a clone of this repository, `go run ./cmd/unsuite` does the same thing.

@@ -2,13 +2,13 @@ package analysis_test
 
 import (
 	"context"
-	_ "github.com/mchau/unsuite/internal/testutil"
+	_ "github.com/Go-Unsuite/unsuite/internal/testutil"
 	"path/filepath"
 	"testing"
 
-	"github.com/mchau/unsuite/internal/analysis"
-	"github.com/mchau/unsuite/internal/load"
-	"github.com/mchau/unsuite/internal/model"
+	"github.com/Go-Unsuite/unsuite/internal/analysis"
+	"github.com/Go-Unsuite/unsuite/internal/load"
+	"github.com/Go-Unsuite/unsuite/internal/model"
 )
 
 func TestAC3_AnalyzeWithOptionsHonorsExactTrust(t *testing.T) {
@@ -26,14 +26,14 @@ func TestAC3_AnalyzeWithOptionsHonorsExactTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg := "github.com/mchau/unsuite/testdata/analyze/safetyexternal"
+	pkg := "github.com/Go-Unsuite/unsuite/testdata/analyze/safetyexternal"
 	for _, tc := range []struct {
 		name    string
 		trust   []string
 		warning bool
 	}{
 		{"untrusted", nil, true},
-		{"parent is not exact", []string{"github.com/mchau/unsuite/testdata/analyze"}, true},
+		{"parent is not exact", []string{"github.com/Go-Unsuite/unsuite/testdata/analyze"}, true},
 		{"exact", []string{pkg}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

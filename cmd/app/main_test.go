@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	_ "github.com/mchau/unsuite/internal/testutil"
+	_ "github.com/Go-Unsuite/unsuite/internal/testutil"
 	"testing"
 )
 
