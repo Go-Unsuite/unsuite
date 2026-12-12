@@ -6,6 +6,7 @@ import (
 	"os"
 
 	testifylint "github.com/Antonboom/testifylint/analyzer"
+	"github.com/Go-Unsuite/unsuite/internal/model"
 	"github.com/malikov73/flakylint/analyzers/eventuallyeffect"
 	"github.com/malikov73/flakylint/analyzers/exitfatal"
 	"github.com/malikov73/flakylint/analyzers/hardport"
@@ -13,7 +14,6 @@ import (
 	"github.com/malikov73/flakylint/analyzers/maporder"
 	"github.com/malikov73/flakylint/analyzers/parallelglobal"
 	"github.com/malikov73/flakylint/analyzers/sleepassert"
-	"github.com/Go-Unsuite/unsuite/internal/model"
 	goanalysis "golang.org/x/tools/go/analysis"
 )
 
