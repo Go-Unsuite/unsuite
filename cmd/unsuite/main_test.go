@@ -85,9 +85,14 @@ func runUnsuite(t *testing.T, binary, dir, terminal string, args ...string) prog
 // runUnsuiteEnv is runUnsuite with extra environment entries.
 func runUnsuiteEnv(t *testing.T, binary, dir, terminal string, env []string, args ...string) programResult {
 	t.Helper()
-	// A prompt would block forever, so any bound catches it; keep it generous
-	// because package loading on a busy machine can take well over 10 seconds.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	// A prompt would block forever, so any bound catches it. Use the test
+	// binary's deadline rather than a fixed bound: --verify runs a nested
+	// go test -race, which can take minutes under a parallel -race suite.
+	timeout := 10 * time.Minute
+	if deadline, ok := t.Deadline(); ok {
+		timeout = time.Until(deadline) - 30*time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = dir
@@ -573,7 +578,7 @@ func TestAC4_DeterministicRelativeOutputAndPatternErrors(t *testing.T) {
 			args = append(args, "./...")
 			first := runUnsuite(t, binary, dir, "0", args...)
 			requireCode(t, first, 0)
-			for i := 0; i < 3; i++ {
+			for i := range 3 {
 				r := runUnsuite(t, binary, link, "0", args...)
 				requireCode(t, r, 0)
 				if r.stdout != first.stdout {
@@ -1385,7 +1390,12 @@ func TestAC3_AnalyzeParallelChildrenCaptureParentResource(t *testing.T) {
 	binary := buildUnsuite(t)
 	report := newRuleReport(t, binary, "parallelshared", 1)
 	found := ruleSubjects(t, report, "P010", "blocks-parallel")
-	requireRuleSubjects(t, found, "TestParentResource", "TestParentDefer")
+	requireRuleSubjects(t, found, "TestParentDefer")
+	for _, test := range reportObjects(t, report["tests"]) {
+		if reportString(t, test, "name") == "TestParentResource" && !reportBool(t, test, "can_run_in_parallel") {
+			t.Error("read-only parent resource must remain eligible")
+		}
+	}
 	for subject, f := range found {
 		advice := strings.ToLower(reportString(t, f, "reason") + " " + reportString(t, f, "suggested_fix"))
 		if !strings.Contains(advice, "parallel") || !(strings.Contains(advice, "must not") || strings.Contains(advice, "no t.parallel") || strings.Contains(advice, "avoid") || strings.Contains(advice, "remove")) {
@@ -1981,4 +1991,105 @@ func upstreamSampleLine(t *testing.T, sample, text string) int {
 	}
 	t.Fatalf("fixture %s lacks %q", sample, text)
 	return 0
+}
+
+func TestPointerWritesReachCallingTests(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	report := newRuleReport(t, binary, "pointerwrites", 1)
+	requireRuleSubjects(t, ruleSubjects(t, report, "P012", "blocks-parallel"), "TestDirect", "TestViaPointer", "TestPointerParameter", "TestPointerArgument", "TestForwardedPointer", "TestPointerMethodExpression", "TestPointerDereference")
+	text := analyzeFixture(t, binary, "pointerwrites", false)
+	requireCode(t, text, 1)
+	for _, name := range []string{"TestViaPointer", "TestPointerParameter", "TestPointerArgument", "TestForwardedPointer"} {
+		if !strings.Contains(text.stdout, "P012 blocks-parallel "+name) {
+			t.Errorf("missing caller %s: %s", name, text.stdout)
+		}
+	}
+}
+
+func TestParallelizeOutputPassesAnalyze(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	for _, fixture := range []string{"readonlycapture", "capturewrites"} {
+		t.Run(fixture, func(t *testing.T) {
+			t.Parallel()
+			dir := migrationRepository(t, "../../testdata/analyze/"+fixture+"/sample_test.go")
+			requireCode(t, runUnsuite(t, binary, dir, "0", "analyze", "."), 0)
+			requireCode(t, runUnsuite(t, binary, dir, "0", "migrate", "--parallelize", "--write", "."), 0)
+			requireCode(t, runUnsuite(t, binary, dir, "0", "analyze", "."), 0)
+			data, err := os.ReadFile(filepath.Join(dir, "sample_test.go"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := 2
+			if fixture == "capturewrites" {
+				want = 1
+			}
+			if got := strings.Count(string(data), "\t\tt.Parallel()"); got != want {
+				t.Errorf("parallel children = %d, want %d:\n%s", got, want, data)
+			}
+		})
+	}
+}
+
+func TestParallelCapturedWrites(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	dir := migrationRepository(t, "../../testdata/analyze/capturewrites/sample_test.go")
+	file := filepath.Join(dir, "sample_test.go")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.ReplaceAll(data, []byte("func(t *testing.T) {"), []byte("func(t *testing.T) { t.Parallel();"))
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	result := runUnsuite(t, binary, dir, "0", "analyze", "--json", ".")
+	requireCode(t, result, 1)
+	requireRuleSubjects(t, ruleSubjects(t, publicReport(t, result), "P010", "blocks-parallel"), "TestAssign", "TestIndex", "TestAppend", "TestIncrement", "TestAddress")
+}
+
+func TestDeferredCancelResources(t *testing.T) {
+	t.Parallel()
+	binary := buildUnsuite(t)
+	report := newRuleReport(t, binary, "deferredcancel", 1)
+	requireRuleSubjects(t, ruleSubjects(t, report, "P010", "blocks-parallel"), "TestDeferredCancel", "TestDeferredCancelAliases", "TestDeferredCancelValueSpec")
+	for _, f := range reportObjects(t, report["findings"]) {
+		if reportString(t, f, "rule_id") == "P010" && !strings.Contains(reportString(t, f, "reason"), "resource ctx") {
+			t.Errorf("expected ctx resource: %v", f)
+		}
+	}
+	text := analyzeFixture(t, binary, "deferredcancel", false)
+	requireCode(t, text, 1)
+	if !strings.Contains(text.stdout, "P010 blocks-parallel TestDeferredCancel") {
+		t.Errorf("missing deferred-cancel finding: %s", text.stdout)
+	}
+	dir := migrationRepository(t, "../../testdata/analyze/deferredcancel/sample_test.go")
+	path := filepath.Join(dir, "sample_test.go")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.ReplaceAll(data, []byte("\t\tt.Parallel()\n"), nil)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	requireCode(t, runUnsuite(t, binary, dir, "0", "migrate", "--parallelize", "--write", "."), 0)
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "\t\tt.Parallel()") {
+		t.Errorf("deferred-cancel children must stay sequential:\n%s", data)
+	}
+	requireCode(t, runUnsuite(t, binary, dir, "0", "analyze", "."), 0)
+}
+
+func TestHelperCleanupDoesNotTriggerP010(t *testing.T) {
+	t.Parallel()
+	report := newRuleReport(t, buildUnsuite(t), "helpercleanup", 1)
+	if found := ruleSubjects(t, report, "P010", "blocks-parallel"); len(found) != 0 {
+		t.Errorf("helper cleanup must outlive parallel children: %v", found)
+	}
 }

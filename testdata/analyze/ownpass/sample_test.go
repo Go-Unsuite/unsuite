@@ -28,6 +28,7 @@ func TestWrongT(t *testing.T) {
 }
 func TestResource(t *testing.T) {
 	resource := bytes.NewBufferString("shared")
+	defer resource.Reset()
 	t.Run("child", func(t *testing.T) {
 		t.Parallel()
 		_ = resource.String() // want "P010"
