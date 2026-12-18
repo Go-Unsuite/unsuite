@@ -38,7 +38,17 @@ other tests' eligibility. Other findings can independently affect these flags.
 working-directory changes, [P012](P012.md) reports shared package-variable
 writes, and [P013](P013.md) reports file writes to relative paths. These have severity `blocks-parallel` and mark affected tests unable
 to run in parallel. P012 retains the former shared-variable check; P003 and
-P005 are retired and are never emitted.
+P005 are retired and are never emitted. Pointer receiver and pointer parameter
+writes are attributed to the calling test's package variable as P012, including
+through helper chains. Value copies do not write the original variable.
+
+[P010](P010.md) blocks a test when parallel children capture a parent variable
+that the parent tears down through `defer`, or that children
+write or take the address of. Pure reads without parent teardown leave the
+test eligible. Deferred teardown includes values from the same assignment or
+value specification and their aliases. `t.Cleanup` runs after all subtests
+complete and does not itself block parallel execution. Planning checks the
+same condition before parallelizing children.
 
 P001, P002, and [P007](P007.md) follow calls into helper functions and methods
 for suite tests, ordinary tests, and their `t.Run` subtests. Each subtest gets

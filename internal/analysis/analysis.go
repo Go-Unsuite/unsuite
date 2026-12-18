@@ -123,6 +123,7 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 		analyzeSuiteState(s, add)
 	}
 	graph := newCallGraph(discovered, options)
+	graph.propagatePointerWrites()
 	// Generated fixtures are built on these packages, and their assertions are
 	// designed for concurrent tests; analysis still follows them for P001/P002.
 	trusted := map[string]bool{model.AssertPath: true, model.RequirePath: true, model.SuitePath: true, model.MockPath: true}
@@ -150,6 +151,12 @@ func AnalyzeWithOptions(discovered *model.Report, options Options) *Report {
 				continue
 			}
 			shared(graph.functions[functionKey(obj)])
+			for index := range graph.functions[functionKey(obj)].PointerWrites {
+				v, ok := reached.PointerArgs[index].(*types.Var)
+				if ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+					add("P012", "blocks-parallel", suite, test, reached.Position, "Write to shared package variable "+v.Name()+" can race with other tests.", "Move "+v.Name()+" into per-test state and pass that state explicitly to helpers.")
+				}
+			}
 			path := obj.Pkg().Path()
 			route := ""
 			if len(reached.Helpers) > 0 {
@@ -1472,4 +1479,35 @@ func qualifiedName(obj *types.Func) string {
 		return obj.Pkg().Name() + "." + obj.Name()
 	}
 	return obj.Name()
+}
+
+// Propagate pointer effects to callers until recursive helper summaries stabilize.
+func (g *callGraph) propagatePointerWrites() {
+	changed := true
+	for changed {
+		changed = false
+		for key, fn := range g.functions {
+			if fn.PointerWrites == nil {
+				fn.PointerWrites = map[int]bool{}
+			}
+			var visit func([]model.CallFacts, []model.SubtestFacts)
+			visit = func(calls []model.CallFacts, subs []model.SubtestFacts) {
+				for _, call := range calls {
+					for index := range g.functions[functionKey(call.Object)].PointerWrites {
+						if arg := call.PointerArgs[index]; arg != nil {
+							if param, ok := model.PointerParameter(fn.Object, arg); ok && !fn.PointerWrites[param] {
+								fn.PointerWrites[param] = true
+								changed = true
+							}
+						}
+					}
+				}
+				for _, sub := range subs {
+					visit(sub.Calls, sub.Subtests)
+				}
+			}
+			visit(fn.Calls, fn.Subtests)
+			g.functions[key] = fn
+		}
+	}
 }

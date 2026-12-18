@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"sort"
 	"strings"
 
@@ -44,14 +45,15 @@ type StructFacts struct {
 // Signatures identify hook parameters and receivers; declarations preserve exact
 // expressions for conversion and allow SetupSuite/TearDownSuite pairing.
 type FunctionFacts struct {
-	Name         string
-	Position     Position
-	Object       *types.Func
-	Declaration  *ast.FuncDecl
-	SharedWrites []Reference
-	MockUses     []Reference
-	Calls        []CallFacts
-	Subtests     []SubtestFacts
+	Name          string
+	Position      Position
+	Object        *types.Func
+	Declaration   *ast.FuncDecl
+	SharedWrites  []Reference
+	PointerWrites map[int]bool // -1 identifies the receiver.
+	MockUses      []Reference
+	Calls         []CallFacts
+	Subtests      []SubtestFacts
 	// Safety facts retain the offending use, not just the declaration.
 	WrongTFixtures    []Reference
 	ParallelResources []Reference
@@ -62,9 +64,10 @@ type FunctionFacts struct {
 // Object is nil for calls that cannot be resolved statically. Generic callees
 // use their origin object so they match their declaration's FunctionFacts.
 type CallFacts struct {
-	Object     *types.Func
-	Position   Position
-	Expression *ast.CallExpr
+	Object      *types.Func
+	Position    Position
+	Expression  *ast.CallExpr
+	PointerArgs map[int]types.Object
 }
 
 // SubtestFacts separates a t.Run callback from its parent's calls, allowing
@@ -127,7 +130,30 @@ func describeCallsSeen(p *load.Package, body *ast.BlockStmt, pos func(token.Pos)
 		if obj != nil {
 			obj = obj.Origin()
 		}
-		calls = append(calls, CallFacts{Object: obj, Position: pos(call.Pos()), Expression: call})
+		args := map[int]types.Object{}
+		if obj != nil {
+			sig := obj.Type().(*types.Signature)
+			for i, arg := range call.Args {
+				if i < sig.Params().Len() {
+					if _, ok := sig.Params().At(i).Type().Underlying().(*types.Pointer); ok {
+						args[i] = storageObject(p.TypesInfo, arg)
+					}
+				}
+			}
+			if sel, ok := fun.(*ast.SelectorExpr); ok && sig.Recv() != nil {
+				if selection := p.TypesInfo.Selections[sel]; selection != nil && selection.Kind() == types.MethodExpr {
+					if len(call.Args) > 0 {
+						args[-1] = storageObject(p.TypesInfo, call.Args[0])
+					}
+					for i := 0; i < sig.Params().Len() && i+1 < len(call.Args); i++ {
+						args[i] = storageObject(p.TypesInfo, call.Args[i+1])
+					}
+				} else {
+					args[-1] = storageObject(p.TypesInfo, sel.X)
+				}
+			}
+		}
+		calls = append(calls, CallFacts{Object: obj, Position: pos(call.Pos()), Expression: call, PointerArgs: args})
 		if sel, ok := fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Run" && testingPointer(p.TypesInfo.TypeOf(sel.X)) && len(call.Args) == 2 {
 			if child := callbackBody(p, call.Args[1], map[types.Object]bool{}); child != nil {
 				sub := SubtestFacts{Name: subtestName(p, call.Args[0]), Position: pos(call.Pos()), Body: child, ParallelHazard: parallelHazard(p, body, call.Args[1])}
@@ -201,7 +227,7 @@ func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts
 				if !ok {
 					continue
 				}
-				f := FunctionFacts{Name: d.Name.Name, Position: pos(d.Pos()), Object: obj, Declaration: d}
+				f := FunctionFacts{PointerWrites: map[int]bool{}, Name: d.Name.Name, Position: pos(d.Pos()), Object: obj, Declaration: d}
 				f.Calls, f.Subtests = describeCalls(p, d.Body, pos)
 				ast.Inspect(d.Body, func(n ast.Node) bool {
 					if id, ok := n.(*ast.Ident); ok {
@@ -222,6 +248,7 @@ func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts
 						}
 					}
 					for _, target := range targets {
+						original := target
 						for target != nil {
 							switch e := ast.Unparen(target).(type) {
 							case *ast.IndexExpr:
@@ -238,8 +265,15 @@ func describePackage(p *load.Package, pos func(token.Pos) Position) PackageFacts
 								}
 								target = nil
 							case *ast.Ident:
-								if v, ok := p.TypesInfo.ObjectOf(e).(*types.Var); ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
-									f.SharedWrites = append(f.SharedWrites, Reference{v, pos(e.Pos())})
+								if v, ok := p.TypesInfo.ObjectOf(e).(*types.Var); ok {
+									if v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+										f.SharedWrites = append(f.SharedWrites, Reference{v, pos(e.Pos())})
+									}
+									if ast.Unparen(original) != e {
+										if index, ok := PointerParameter(obj, v); ok {
+											f.PointerWrites[index] = true
+										}
+									}
 								}
 								target = nil
 							default:
@@ -349,6 +383,79 @@ func collectSafetyFacts(p *PackageFacts) {
 		}
 		var walk func(ast.Node, types.Object)
 		walk = func(node ast.Node, child types.Object) {
+			previous := resources
+			resources = maps.Clone(resources)
+			defer func() { resources = previous }()
+			// Deferred teardown affects every value from the same binding.
+			var bindings [][]types.Object
+			ast.Inspect(node, func(n ast.Node) bool {
+				var cleanup ast.Node
+				var lhs, rhs []ast.Expr
+				switch n := n.(type) {
+				case *ast.FuncLit:
+					return false
+				case *ast.DeferStmt:
+					cleanup = n.Call
+				case *ast.AssignStmt:
+					lhs, rhs = n.Lhs, n.Rhs
+				case *ast.ValueSpec:
+					for _, name := range n.Names {
+						lhs = append(lhs, name)
+					}
+					rhs = n.Values
+				}
+				var group []types.Object
+				for j, expr := range lhs {
+					if id, ok := ast.Unparen(expr).(*ast.Ident); ok && id.Name != "_" {
+						obj := info.ObjectOf(id)
+						group = append(group, obj)
+						if j < len(rhs) {
+							if source, ok := ast.Unparen(rhs[j]).(*ast.Ident); ok {
+								if v, ok := info.ObjectOf(source).(*types.Var); ok {
+									bindings = append(bindings, []types.Object{obj, v})
+								}
+							}
+						}
+					}
+				}
+				if len(group) > 1 {
+					bindings = append(bindings, group)
+				}
+
+				if cleanup != nil {
+					ast.Inspect(cleanup, func(n ast.Node) bool {
+						if id, ok := n.(*ast.Ident); ok {
+							if v, ok := origin(info.Uses[id]).(*types.Var); ok && !v.IsField() && v.Parent() != p.Types.Scope() {
+								resources[v] = true
+							}
+						}
+						return true
+					})
+					return false
+				}
+				return true
+			})
+			changed := true
+			for changed {
+				changed = false
+				for _, group := range bindings {
+					bound := false
+					for _, obj := range group {
+						if resources[obj] {
+							bound = true
+							break
+						}
+					}
+					if bound {
+						for _, obj := range group {
+							if obj != nil && !resources[obj] {
+								resources[obj] = true
+								changed = true
+							}
+						}
+					}
+				}
+			}
 			ast.Inspect(node, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.AssignStmt:
@@ -356,12 +463,12 @@ func collectSafetyFacts(p *PackageFacts) {
 						if j >= len(n.Rhs) {
 							break
 						}
-						bindSafetyValue(lhs, n.Rhs[j], object, origin, testOrigin, aliases, fixtures, resources)
+						bindSafetyValue(lhs, n.Rhs[j], object, origin, testOrigin, aliases, fixtures)
 					}
 				case *ast.ValueSpec:
 					for j, name := range n.Names {
 						if j < len(n.Values) {
-							bindSafetyValue(name, n.Values[j], object, origin, testOrigin, aliases, fixtures, resources)
+							bindSafetyValue(name, n.Values[j], object, origin, testOrigin, aliases, fixtures)
 						}
 					}
 				case *ast.CallExpr:
@@ -391,6 +498,32 @@ func collectSafetyFacts(p *PackageFacts) {
 							}
 							return true
 						})
+						written := map[types.Object]bool{}
+						ast.Inspect(callback.Body, func(n ast.Node) bool {
+							var targets []ast.Expr
+							switch n := n.(type) {
+							case *ast.AssignStmt:
+								targets = n.Lhs
+							case *ast.IncDecStmt:
+								targets = []ast.Expr{n.X}
+							case *ast.CallExpr:
+								for _, arg := range n.Args {
+									if address, ok := ast.Unparen(arg).(*ast.UnaryExpr); ok && address.Op == token.AND {
+										targets = append(targets, address.X)
+									}
+								}
+							case *ast.RangeStmt:
+								if n.Tok == token.ASSIGN {
+									targets = []ast.Expr{n.Key, n.Value}
+								}
+							}
+							for _, target := range targets {
+								if target != nil {
+									written[origin(storageObject(info, target))] = true
+								}
+							}
+							return true
+						})
 						walk(callback.Body, childT)
 						ast.Inspect(callback.Body, func(inner ast.Node) bool {
 							if _, nested := inner.(*ast.FuncLit); nested {
@@ -404,8 +537,27 @@ func collectSafetyFacts(p *PackageFacts) {
 							if bound := fixtures[obj]; bound != nil && bound != childT {
 								fn.WrongTFixtures = append(fn.WrongTFixtures, Reference{obj, p.Position(id.Pos())})
 							}
-							if parallel && resources[obj] && obj.Pos() < callback.Pos() {
-								fn.ParallelResources = append(fn.ParallelResources, Reference{obj, p.Position(id.Pos())})
+							resource := false
+							for candidate := range resources {
+								if origin(candidate) == obj {
+									resource = true
+									break
+								}
+							}
+							if obj != nil && (resource || written[obj]) && obj.Pos() < callback.Pos() && obj.Parent() != p.Types.Scope() {
+								var mark func([]SubtestFacts)
+								mark = func(subs []SubtestFacts) {
+									for i := range subs {
+										if subs[i].Body == callback.Body && subs[i].ParallelHazard == "" {
+											subs[i].ParallelHazard = "it captures parent resource " + obj.Name()
+										}
+										mark(subs[i].Subtests)
+									}
+								}
+								mark(fn.Subtests)
+								if parallel {
+									fn.ParallelResources = append(fn.ParallelResources, Reference{obj, p.Position(id.Pos())})
+								}
 							}
 							return true
 						})
@@ -415,15 +567,6 @@ func collectSafetyFacts(p *PackageFacts) {
 					if shared[obj] && databaseWrite(sel.Sel.Name) {
 						fn.SharedDBWrites = append(fn.SharedDBWrites, Reference{obj, p.Position(n.Pos())})
 					}
-				case *ast.DeferStmt:
-					ast.Inspect(n.Call, func(inner ast.Node) bool {
-						if id, ok := inner.(*ast.Ident); ok {
-							if obj, ok := origin(info.Uses[id]).(*types.Var); ok && !obj.IsField() && obj.Parent() != p.Types.Scope() {
-								resources[obj] = true
-							}
-						}
-						return true
-					})
 				}
 				return true
 			})
@@ -432,14 +575,13 @@ func collectSafetyFacts(p *PackageFacts) {
 	}
 }
 
-func bindSafetyValue(lhs, rhs ast.Expr, object func(ast.Expr) types.Object, origin func(types.Object) types.Object, testOrigin func(ast.Expr) types.Object, aliases, fixtures map[types.Object]types.Object, resources map[types.Object]bool) {
+func bindSafetyValue(lhs, rhs ast.Expr, object func(ast.Expr) types.Object, origin func(types.Object) types.Object, testOrigin func(ast.Expr) types.Object, aliases, fixtures map[types.Object]types.Object) {
 	obj := object(lhs)
 	if obj == nil {
 		return
 	}
 	delete(aliases, obj)
 	delete(fixtures, obj)
-	delete(resources, obj)
 	if source := object(rhs); source != nil {
 		aliases[obj] = origin(source)
 		return
@@ -448,7 +590,6 @@ func bindSafetyValue(lhs, rhs ast.Expr, object func(ast.Expr) types.Object, orig
 	if !ok {
 		return
 	}
-	resources[obj] = true
 	for _, arg := range call.Args {
 		if t := testOrigin(arg); t != nil {
 			fixtures[obj] = t
@@ -612,4 +753,47 @@ func callbackBody(p *load.Package, expr ast.Expr, seen map[types.Object]bool) *a
 		return callbackBody(p, value, seen)
 	}
 	return nil
+}
+
+// storageObject identifies the storage behind a field, element or address.
+func storageObject(info *types.Info, e ast.Expr) types.Object {
+	for e != nil {
+		switch x := ast.Unparen(e).(type) {
+		case *ast.Ident:
+			return info.ObjectOf(x)
+		case *ast.SelectorExpr:
+			if info.Selections[x] == nil {
+				return info.ObjectOf(x.Sel)
+			}
+			e = x.X
+		case *ast.IndexExpr:
+			e = x.X
+		case *ast.StarExpr:
+			e = x.X
+		case *ast.UnaryExpr:
+			if x.Op != token.AND {
+				return nil
+			}
+			e = x.X
+		default:
+			return nil
+		}
+	}
+	return nil
+}
+
+// PointerParameter identifies pointer storage supplied by a caller.
+func PointerParameter(fn *types.Func, obj types.Object) (int, bool) {
+	sig := fn.Type().(*types.Signature)
+	if sig.Recv() == obj {
+		_, ok := obj.Type().Underlying().(*types.Pointer)
+		return -1, ok
+	}
+	for i := 0; i < sig.Params().Len(); i++ {
+		if sig.Params().At(i) == obj {
+			_, ok := obj.Type().Underlying().(*types.Pointer)
+			return i, ok
+		}
+	}
+	return 0, false
 }

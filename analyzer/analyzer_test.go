@@ -23,7 +23,7 @@ func TestAC3_StandardPassReportsEveryActiveRule(t *testing.T) {
 	if pass == nil {
 		t.Fatal("want exported standard analysis analyzer")
 	}
-	results := analysistest.Run(t, root, pass, "./testdata/analyze/ownpass")
+	results := analysistest.Run(t, root, pass, "./testdata/analyze/ownpass", "./testdata/analyze/pointerwrites", "./testdata/analyze/readonlycapture", "./testdata/analyze/deferredcancel")
 	seen := map[string]bool{}
 	for _, result := range results {
 		for _, diagnostic := range result.Diagnostics {
