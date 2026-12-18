@@ -1,7 +1,7 @@
 # Working on unsuite
 
 unsuite rewrites testify suites into plain, parallel-safe Go tests. The spec is
-`Suite-to-Parallel Migration Tool — Project Spec.md`. The README is the user
+`Suite-to-Parallel Migration Tool - Project Spec.md`. The README is the user
 front door. User docs live in `docs/`: `tutorial.md`, `how-to.md`,
 `cli.md`, `explanation.md`, `faq.md`, and `examples/`. The documentation index is `docs/README.md`.
 
